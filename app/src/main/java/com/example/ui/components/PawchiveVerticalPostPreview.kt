@@ -166,8 +166,8 @@ fun PawchiveVerticalPostPreview(
 
     AnimatedVisibility(
         visible = parentPost != null,
-        enter = AppMotion.DefaultFadeIn,
-        exit = AppMotion.DefaultFadeOut
+        enter = AppMotion.secondaryOverlaySlideIn(),
+        exit = AppMotion.secondaryOverlaySlideOut()
     ) {
         DisposableEffect(Unit) {
             onDispose {

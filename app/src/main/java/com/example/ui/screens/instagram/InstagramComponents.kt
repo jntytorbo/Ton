@@ -1493,7 +1493,15 @@ internal fun InstagramAccountSheet(
             AnimatedContent(
                 targetState = cloudStatus,
                 transitionSpec = {
-                    fadeIn(AppMotion.DefaultFloatSpec) togetherWith fadeOut(AppMotion.DefaultFloatSpec)
+                    androidx.compose.animation.ContentTransform(
+                        targetContentEnter = androidx.compose.animation.slideInHorizontally(
+                            animationSpec = AppMotion.DefaultIntOffsetSpec
+                        ) { width -> (width * AppMotion.HeaderSearchSlideOffsetFraction).toInt() } + AppMotion.DefaultFadeIn,
+                        initialContentExit = androidx.compose.animation.slideOutHorizontally(
+                            animationSpec = AppMotion.DefaultIntOffsetSpec
+                        ) { width -> -(width * AppMotion.HeaderSearchCounterSlideFraction).toInt() } + AppMotion.DefaultFadeOut,
+                        sizeTransform = androidx.compose.animation.SizeTransform(clip = false)
+                    )
                 },
                 label = "ig_cloud_status"
             ) { statusText ->

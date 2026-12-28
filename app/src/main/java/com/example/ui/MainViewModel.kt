@@ -4523,7 +4523,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val deleted = LinkedHashSet<String>()
                 for (i in 0 until arr.length()) {
                     val id = arr.optString(i, "").trim()
-                    if (id.isNotBlank()) deleted.add(id)
+                    if (id.isNotBlank() && !isProtectedBuiltInCatalog(id)) {
+                        deleted.add(id)
+                    }
                 }
                 _deletedCatalogIds.value = deleted
             }
@@ -4816,13 +4818,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.distinctBy { it.id.lowercase() }
         _customXhamsterCatalogues.value = combinedXhCatalogues
 
+        val sanitizedDeletedIds = uiPrefs.deletedCatalogIds.filterNot { isProtectedBuiltInCatalog(it) }.toSet()
         if (replaceAll) {
-            _deletedCatalogIds.value = uiPrefs.deletedCatalogIds
+            _deletedCatalogIds.value = sanitizedDeletedIds
             perPornhubProfileSortModes.clear()
             perXhamsterProfileSortModes.clear()
             perXhamsterProfileQualityFilters.clear()
-        } else if (uiPrefs.deletedCatalogIds.isNotEmpty()) {
-            _deletedCatalogIds.update { it + uiPrefs.deletedCatalogIds }
+        } else if (sanitizedDeletedIds.isNotEmpty()) {
+            _deletedCatalogIds.update { (it + sanitizedDeletedIds).filterNot(::isProtectedBuiltInCatalog).toSet() }
         }
         uiPrefs.perPornhubProfileSortModes.forEach { (k, v) ->
             if (k.isNotBlank() && v.isNotBlank()) {
@@ -14140,12 +14143,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pendingRemovingCatalogIds: StateFlow<Set<String>> = _pendingRemovingCatalogIds.asStateFlow()
 
     /**
+     * Built-in core catalogs that can be toggled on/off but must never be deleted.
+     */
+    fun isProtectedBuiltInCatalog(catalogId: String): Boolean {
+        val normalized = catalogId.trim()
+        return normalized.equals(com.example.data.util.HeroModePolicy.CATALOG_STASHDB_TRENDING, ignoreCase = true) ||
+            normalized.equals(com.example.data.util.HeroModePolicy.CATALOG_JAVSTASH_TRENDING, ignoreCase = true)
+    }
+
+    /**
      * Runs animated collapse delay in [viewModelScope] so leaving Home mid-animation
      * never cancels the actual catalogue deletion.
      */
     fun scheduleDeleteManagedCatalogue(catalogId: String, delayMs: Long = 400L) {
         val cleanId = catalogId.trim()
-        if (cleanId.isEmpty() || cleanId in _pendingRemovingCatalogIds.value) return
+        if (cleanId.isEmpty() || isProtectedBuiltInCatalog(cleanId) || cleanId in _pendingRemovingCatalogIds.value) return
         _pendingRemovingCatalogIds.update { it + cleanId }
         viewModelScope.launch {
             delay(delayMs)
@@ -14156,12 +14168,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Permanently deletes ANY catalogue (custom Pornhub/xHamster, built-in, actor, or studio)
+     * Permanently deletes ANY removable catalogue (custom Pornhub/xHamster, SexMex, actor, or studio)
      * from Catalogues Management and Home without auto-restoring it on app restart.
+     * Protected built-in catalogs (StashDB, JAVStash) can only be toggled off/on.
      */
     fun deleteManagedCatalogue(catalogId: String) {
         val cleanId = catalogId.trim()
-        if (cleanId.isEmpty()) return
+        if (cleanId.isEmpty() || isProtectedBuiltInCatalog(cleanId)) return
         when {
             cleanId.startsWith(XhamsterCatalogScraper.CUSTOM_CATALOGUE_ID_PREFIX) -> {
                 deleteCustomXhamsterCatalogue(cleanId)

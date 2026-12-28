@@ -113,10 +113,10 @@ object Xxxclub {
     )
     private val CAT_2160_REGEX = Regex("(?i)(2160p?\\s*/\\s*uhd\\s*/\\s*4k|2160p?\\s*/\\s*4k|4k\\s*/\\s*uhd|uhd\\s*/\\s*4k)")
 
-    private val _smartDateSearchEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val _smartDateSearchEnabled = kotlinx.coroutines.flow.MutableStateFlow(true)
     val smartDateSearchEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _smartDateSearchEnabled
 
-    private val _vrCategorySearchEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val _vrCategorySearchEnabled = kotlinx.coroutines.flow.MutableStateFlow(true)
     val vrCategorySearchEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _vrCategorySearchEnabled
 
     @Volatile
@@ -219,8 +219,8 @@ object Xxxclub {
             if (smartDatePrefHydrated) return
             runCatching {
                 val prefs = context.applicationContext.getSharedPreferences(CF_PREFS_NAME, Context.MODE_PRIVATE)
-                _smartDateSearchEnabled.value = prefs.getBoolean(KEY_SMART_DATE_SEARCH_ENABLED, false)
-                _vrCategorySearchEnabled.value = prefs.getBoolean(KEY_VR_CATEGORY_SEARCH_ENABLED, false)
+                _smartDateSearchEnabled.value = prefs.getBoolean(KEY_SMART_DATE_SEARCH_ENABLED, true)
+                _vrCategorySearchEnabled.value = prefs.getBoolean(KEY_VR_CATEGORY_SEARCH_ENABLED, true)
                 smartDatePrefHydrated = true
             }
         }

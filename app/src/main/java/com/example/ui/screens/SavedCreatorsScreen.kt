@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -330,7 +331,13 @@ fun SavedCreatorsScreen(
                     ) { tab ->
                         when (tab) {
                             0 -> {
-                                if (filteredCreators.isEmpty()) {
+                                AnimatedContent(
+                                    targetState = if (filteredCreators.isEmpty()) 0 else 1,
+                                    transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                                    label = "saved_creators_state",
+                                    modifier = Modifier.fillMaxSize()
+                                ) { state ->
+                                if (state == 0) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -409,10 +416,17 @@ fun SavedCreatorsScreen(
                                         }
                                     }
                                 }
+                                }
                             }
 
                             1 -> {
-                                if (filteredImages.isEmpty()) {
+                                AnimatedContent(
+                                    targetState = if (filteredImages.isEmpty()) 0 else 1,
+                                    transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                                    label = "saved_images_state",
+                                    modifier = Modifier.fillMaxSize()
+                                ) { state ->
+                                if (state == 0) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -487,10 +501,17 @@ fun SavedCreatorsScreen(
                                         }
                                     }
                                 }
+                                }
                             }
 
                             2 -> {
-                                if (filteredVideos.isEmpty()) {
+                                AnimatedContent(
+                                    targetState = if (filteredVideos.isEmpty()) 0 else 1,
+                                    transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                                    label = "saved_videos_state",
+                                    modifier = Modifier.fillMaxSize()
+                                ) { state ->
+                                if (state == 0) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -564,6 +585,7 @@ fun SavedCreatorsScreen(
                                             )
                                         }
                                     }
+                                }
                                 }
                             }
                         }

@@ -36,9 +36,10 @@ private fun fillIconEvenOdd(idx: Int, name: String, vararg paths: String): Image
         viewportWidth = 24f,
         viewportHeight = 24f
     )
-    for (p in paths) {
+    if (paths.isNotEmpty()) {
+        val combinedPath = if (paths.size == 1) paths[0] else paths.joinToString("")
         builder.addPath(
-            pathData = addPathNodes(p),
+            pathData = addPathNodes(combinedPath),
             pathFillType = PathFillType.EvenOdd,
             fill = IconsaxInk
         )

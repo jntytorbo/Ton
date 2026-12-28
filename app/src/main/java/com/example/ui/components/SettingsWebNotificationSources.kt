@@ -82,6 +82,8 @@ internal fun WebNotificationSourcesSection(
             val sexMexChecked = sexMexEnabled && !isSexMexDeleted
             SettingsRow(
                 title = "Catalogue SexMex",
+                minHeight = 52.dp,
+                verticalPadding = 4.dp,
                 trailing = {
                     AppSwitch(
                         checked = sexMexChecked,
@@ -129,6 +131,8 @@ internal fun WebNotificationSourcesSection(
             // 4. Onlyhaven (single master switch for all saved creators)
             SettingsRow(
                 title = "Onlyhaven & Pawchive",
+                minHeight = 52.dp,
+                verticalPadding = 4.dp,
                 trailing = {
                     AppSwitch(
                         checked = onlyhavenEnabled,
@@ -176,11 +180,11 @@ private fun ExpandableWebCatalogueNotificationRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = SettingsTokens.RowMinHeightSingle)
+                .heightIn(min = 52.dp)
                 .clickable(onClick = { expanded = !expanded })
                 .padding(
                     horizontal = SettingsTokens.RowHorizontalPadding,
-                    vertical = SettingsTokens.RowVerticalPadding
+                    vertical = 2.dp
                 )
                 .testTag("${testTagPrefix}_row"),
             verticalAlignment = Alignment.CenterVertically,
@@ -198,12 +202,12 @@ private fun ExpandableWebCatalogueNotificationRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp)
+                    .padding(end = 4.dp)
             )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -261,7 +265,7 @@ private fun ExpandableWebCatalogueNotificationRow(
                             lineHeight = 18.sp
                         ),
                         color = settingsColors.textSecondary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                     )
                 } else {
                     SettingsExpandableVisibility(
@@ -278,8 +282,8 @@ private fun ExpandableWebCatalogueNotificationRow(
                             modifier = Modifier.padding(
                                 start = 24.dp,
                                 end = 20.dp,
-                                top = 12.dp,
-                                bottom = 4.dp
+                                top = 8.dp,
+                                bottom = 2.dp
                             )
                         )
                     }
@@ -325,13 +329,13 @@ private fun WebNotificationCatalogueSubRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 50.dp)
             .clickable(onClick = { onCheckedChange(!checked) })
             .padding(
                 start = 24.dp,
                 end = SettingsTokens.RowHorizontalPadding,
-                top = 8.dp,
-                bottom = 8.dp
+                top = 6.dp,
+                bottom = 6.dp
             )
             .testTag("${testTagPrefix}_catalogue_row_${item.id}"),
         verticalAlignment = Alignment.CenterVertically,

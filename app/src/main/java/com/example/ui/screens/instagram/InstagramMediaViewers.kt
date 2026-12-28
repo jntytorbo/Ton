@@ -217,9 +217,7 @@ internal fun InstagramLoginSheet(
     var pendingUnverifiedCandidate by remember { mutableStateOf<InstagramSession?>(null) }
 
     SafeScreenBackHandler(onBack = {
-        val activePopup = popupWebView
-        if (activePopup != null) {
-            destroyWebViewSafely(activePopup)
+        if (popupWebView != null) {
             popupWebView = null
         } else {
             onDismiss()
@@ -1080,53 +1078,75 @@ internal fun InstagramLoginSheet(
         }
 
         // In-sheet popup overlay for Meta 2FA / reCAPTCHA / Accounts Center popups
-        val activePopup = popupWebView
-        if (activePopup != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.background)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SettingsCircleIconButton(
-                        icon = appIcon(AppIconRole.CLOSE),
-                        contentDescription = "Close verification popup",
-                        onClick = {
+        var retainedPopupWebView by remember { mutableStateOf<WebView?>(null) }
+        LaunchedEffect(popupWebView) {
+            if (popupWebView != null) {
+                retainedPopupWebView = popupWebView
+            }
+        }
+        AnimatedVisibility(
+            visible = popupWebView != null,
+            enter = AppMotion.secondaryOverlaySlideIn(),
+            exit = AppMotion.secondaryOverlaySlideOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val activePopup = popupWebView ?: retainedPopupWebView
+            if (activePopup != null) {
+                DisposableEffect(activePopup) {
+                    onDispose {
+                        if (popupWebView !== activePopup) {
                             destroyWebViewSafely(activePopup)
-                            popupWebView = null
-                            inspectCookiesAndCapture(webViewRef, manual = false)
-                        },
-                        colors = colors
-                    )
-                    Text(
-                        text = "Verification Window",
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            if (retainedPopupWebView === activePopup) {
+                                retainedPopupWebView = null
+                            }
+                        }
+                    }
                 }
-                Box(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .fillMaxSize()
                         .background(colors.background)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    androidx.compose.runtime.key(activePopup) {
-                        AndroidView(
-                            factory = { activePopup },
-                            modifier = Modifier.fillMaxSize()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SettingsCircleIconButton(
+                            icon = appIcon(AppIconRole.CLOSE),
+                            contentDescription = "Close verification popup",
+                            onClick = {
+                                popupWebView = null
+                                inspectCookiesAndCapture(webViewRef, manual = false)
+                            },
+                            colors = colors
                         )
+                        Text(
+                            text = "Verification Window",
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(colors.background)
+                    ) {
+                        androidx.compose.runtime.key(activePopup) {
+                            AndroidView(
+                                factory = { activePopup },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }
@@ -1337,7 +1357,7 @@ private fun StoryProgressBars(
             .graphicsLayer {
                 val p = entranceProgress.value
                 alpha = p
-                translationY = -slideOffsetPx * (1f - p)
+                translationX = slideOffsetPx * (1f - p)
                 scaleX = 0.96f + 0.04f * p
             },
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1469,74 +1489,87 @@ internal fun InstagramStoryViewer(
                 )
             }
     ) {
-        when {
-            isLoading -> {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(color = Color.White)
-                    Text(
-                        text = stringResource(R.string.instagram_story_loading),
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp
-                    )
-                }
-            }
-            activeItem == null -> {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = errorMessage ?: stringResource(R.string.instagram_story_unavailable),
-                        color = Color.White,
-                        fontSize = 14.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onRetry,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier.height(48.dp)
+        val storyContentState = when {
+            isLoading -> 0
+            activeItem == null -> 1
+            else -> 2
+        }
+        AnimatedContent(
+            targetState = storyContentState,
+            transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+            label = "ig_story_content_state",
+            modifier = Modifier.fillMaxSize()
+        ) { stateSlot ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (stateSlot) {
+                    0 -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(stringResource(R.string.instagram_retry), fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = onDismiss,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White.copy(alpha = 0.2f),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.height(48.dp)
-                        ) {
-                            Text("Close")
+                            CircularProgressIndicator(color = Color.White)
+                            Text(
+                                text = stringResource(R.string.instagram_story_loading),
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 13.sp
+                            )
                         }
                     }
-                }
-            }
-            else -> {
-                AnimatedContent(
-                    targetState = Triple(reel.user.id, currentIndex, activeItem.id),
-                    transitionSpec = {
-                        val movingForward = targetState.second >= initialState.second
-                        val dir = if (movingForward) 1 else -1
-                        (slideInHorizontally(animationSpec = AppMotion.DefaultIntOffsetSpec) { w -> (w * 0.14f * dir).toInt() } +
-                            fadeIn(animationSpec = AppMotion.DefaultFloatSpec)) togetherWith
-                            (slideOutHorizontally(animationSpec = AppMotion.DefaultIntOffsetSpec) { w -> (-w * 0.14f * dir).toInt() } +
-                                fadeOut(animationSpec = AppMotion.DefaultFloatSpec))
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    label = "ig_story_item_transition"
-                ) { _ ->
+                    1 -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = errorMessage ?: stringResource(R.string.instagram_story_unavailable),
+                                color = Color.White,
+                                fontSize = 14.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = onRetry,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color.Black
+                                    ),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(stringResource(R.string.instagram_retry), fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = onDismiss,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.2f),
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Close")
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        val currentStoryItem = activeItem ?: return@Box
+                        AnimatedContent(
+                            targetState = Triple(reel.user.id, currentIndex, currentStoryItem.id),
+                            transitionSpec = {
+                                val movingForward = targetState.second >= initialState.second
+                                val dir = if (movingForward) 1 else -1
+                                (slideInHorizontally(animationSpec = AppMotion.DefaultIntOffsetSpec) { w -> (w * 0.14f * dir).toInt() } +
+                                    fadeIn(animationSpec = AppMotion.DefaultFloatSpec)) togetherWith
+                                    (slideOutHorizontally(animationSpec = AppMotion.DefaultIntOffsetSpec) { w -> (-w * 0.14f * dir).toInt() } +
+                                        fadeOut(animationSpec = AppMotion.DefaultFloatSpec))
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "ig_story_item_transition"
+                        ) { _ ->
                     if (isVideoItem) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             if (activeItem.imageUrl.isNotBlank() && !videoReady) {
@@ -1655,6 +1688,8 @@ internal fun InstagramStoryViewer(
                 ) {
                     Spacer(modifier = Modifier.weight(1f).fillMaxHeight())
                 }
+            }
+        }
             }
         }
 

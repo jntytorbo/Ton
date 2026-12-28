@@ -603,4 +603,12 @@
     <string name="stream_links_field_hd">HD URL</string>
     <string name="stream_links_field_4k">4K URL</string>
     <string name="stream_links_field_vr">VR URL</string>
+    <string name="quick_actions_go_to_performer">Go to Performer</string>
+    <string name="quick_actions_go_to_performers">Go to Performers</string>
+    <string name="quick_actions_go_to_performer_subtitle">Open performer profile</string>
+    <string name="quick_actions_choose_performer_subtitle">Choose from %1$d performers</string>
+    <string name="quick_actions_go_to_studio">Go to Studio</string>
+    <string name="quick_actions_go_to_studio_subtitle">Open %1$s</string>
+    <string name="quick_actions_select_performer_title">Select Performer</string>
+    <string name="quick_actions_select_performer_subtitle">Choose a performer to open</string>
 </resources>

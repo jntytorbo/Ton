@@ -1248,6 +1248,30 @@ fun MainAppShell(viewModel: MainViewModel) {
                                     enabled = isLogoCurrentlyVisibleOnCard
                                 )
                                 val downloadPrepState by viewModel.downloadPreparationState.collectAsStateWithLifecycle()
+                                val actionPerformers = remember(target.scene, currentSettings.blockMalePerformers) {
+                                    val sc = target.scene ?: return@remember emptyList()
+                                    val rawList = if (currentSettings.blockMalePerformers) {
+                                        sc.femalePerformers
+                                    } else {
+                                        buildList {
+                                            addAll(sc.femalePerformers)
+                                            addAll(sc.allPerformers)
+                                        }
+                                    }
+                                    rawList
+                                        .filter { it.name.isNotBlank() }
+                                        .distinctBy { perf ->
+                                            perf.id.trim().ifBlank { perf.name.trim() }.lowercase(java.util.Locale.US)
+                                        }
+                                }
+                                val isRealStudioTarget = remember(target.scene, target.studioId, target.studioName) {
+                                    val sc = target.scene ?: return@remember false
+                                    val sId = sc.studioId?.trim().orEmpty().ifBlank { target.studioId?.trim().orEmpty() }
+                                    val sName = sc.studioName?.trim().orEmpty().ifBlank { target.studioName.trim() }
+                                    (sName.isNotEmpty() || sId.isNotEmpty()) &&
+                                        !sId.equals("pornhub", ignoreCase = true) &&
+                                        !sId.equals("xhamster", ignoreCase = true)
+                                }
                                 SceneCardStudioActionsBottomSheet(
                                     studioName = target.studioName,
                                     logoStudioItem = target.logoStudioItem,
@@ -1260,6 +1284,23 @@ fun MainAppShell(viewModel: MainViewModel) {
                                     isLogoVisibleOnCard = isLogoCurrentlyVisibleOnCard,
                                     isBetaTest = com.example.ui.theme.LocalBetaTestPrivacy.current,
                                     isSceneSaved = isTargetSceneSaved,
+                                    performers = actionPerformers,
+                                    onSelectPerformer = target.scene?.let { sc ->
+                                        { selectedPerf ->
+                                            activeSceneActionsTarget = null
+                                            viewModel.openHomeCatalogActor(sc, selectedPerf)
+                                        }
+                                    },
+                                    onGoToStudio = if (isRealStudioTarget) {
+                                        target.scene?.let { sc ->
+                                            {
+                                                activeSceneActionsTarget = null
+                                                viewModel.openHomeCatalogStudio(sc)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onToggleSaveScene = target.scene?.let { sc ->
                                         {
                                             val wasSaved = isTargetSceneSaved
@@ -1408,7 +1449,9 @@ fun MainAppShell(viewModel: MainViewModel) {
                                         }
                                     },
                                     removableCatalogTitle = target.catalogTitle,
-                                    onRemoveCatalogue = target.catalogId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                    onRemoveCatalogue = target.catalogId
+                                        ?.takeIf { it.isNotBlank() && !viewModel.isProtectedBuiltInCatalog(it) }
+                                        ?.let { cid ->
                                         {
                                             val animatedHandler = target.onRequestRemoveCatalogue
                                             activeSceneActionsTarget = null

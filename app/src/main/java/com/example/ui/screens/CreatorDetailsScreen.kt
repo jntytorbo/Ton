@@ -49,6 +49,7 @@ import com.example.network.OnlyhavenMediaItem
 import com.example.network.OnlyhavenScraper
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppMotion
+import com.example.ui.components.ElasticTabHorizontalPager
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.HeaderActionIconButton
 import com.example.ui.components.LocalBottomSheetDismiss
@@ -58,8 +59,10 @@ import com.example.ui.components.ScrollToTopButton
 import com.example.ui.components.SettingsBottomSheetOptionRow
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsModalBottomSheet
+import com.example.ui.components.rememberRestorableLazyGridState
 import com.example.ui.components.rememberSceneCoverRevealAlphaState
 import com.example.ui.components.rememberSettingsColors
+import com.example.ui.components.rememberSyncedTabPagerState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.sharedShimmerBackground
 import com.example.ui.theme.LocalAccentColor
@@ -145,109 +148,70 @@ fun CreatorDetailsScreen(
         }
     }
 
-    // Compute grid cells based on activeTab AND displayMode (Collages vs Separate)
-    val displayedCells = remember(sortedMediaItems, activeTab, displayMode) {
-        buildList {
-            for (post in sortedMediaItems) {
-                val attachments = post.postAttachments.ifEmpty { listOf(post) }
-                if (displayMode == OnlyhavenDisplayMode.COLLAGES) {
-                    when (activeTab) {
-                        CreatorMediaTab.ALL -> {
-                            add(
-                                CreatorGridCell(
-                                    parentPost = post,
-                                    targetAttachment = attachments.first(),
-                                    attachmentIndex = 0,
-                                    showMultiBadge = post.isMultiMedia
-                                )
-                            )
-                        }
-                        CreatorMediaTab.IMAGES -> {
-                            val idx = attachments.indexOfFirst { it.kind == "image" || it.kind == "gif" }
-                            if (idx >= 0) {
-                                add(
-                                    CreatorGridCell(
-                                        parentPost = post,
-                                        targetAttachment = attachments[idx],
-                                        attachmentIndex = idx,
-                                        showMultiBadge = post.isMultiMedia
-                                    )
-                                )
-                            }
-                        }
-                        CreatorMediaTab.VIDEOS -> {
-                            val idx = attachments.indexOfFirst { it.kind == "video" }
-                            if (idx >= 0) {
-                                add(
-                                    CreatorGridCell(
-                                        parentPost = post,
-                                        targetAttachment = attachments[idx],
-                                        attachmentIndex = idx,
-                                        showMultiBadge = post.isMultiMedia
-                                    )
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    // SEPARATE mode: flatten each attachment matching activeTab as an independent grid cell
-                    attachments.forEachIndexed { idx, att ->
-                        val matchesTab = when (activeTab) {
-                            CreatorMediaTab.ALL -> true
-                            CreatorMediaTab.IMAGES -> att.kind == "image" || att.kind == "gif"
-                            CreatorMediaTab.VIDEOS -> att.kind == "video"
-                        }
-                        if (matchesTab) {
-                            add(
-                                CreatorGridCell(
-                                    parentPost = post,
-                                    targetAttachment = att,
-                                    attachmentIndex = idx,
-                                    showMultiBadge = false
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    val allCells = remember(sortedMediaItems, displayMode) {
+        buildCreatorGridCells(sortedMediaItems, CreatorMediaTab.ALL, displayMode)
+    }
+    val imageCells = remember(sortedMediaItems, displayMode) {
+        buildCreatorGridCells(sortedMediaItems, CreatorMediaTab.IMAGES, displayMode)
+    }
+    val videoCells = remember(sortedMediaItems, displayMode) {
+        buildCreatorGridCells(sortedMediaItems, CreatorMediaTab.VIDEOS, displayMode)
+    }
+    fun cellsForTab(tab: CreatorMediaTab): List<CreatorGridCell> = when (tab) {
+        CreatorMediaTab.ALL -> allCells
+        CreatorMediaTab.IMAGES -> imageCells
+        CreatorMediaTab.VIDEOS -> videoCells
     }
 
-    val scrollKey = remember(creator.id, creator.service, sortMode, activeTab, displayMode) {
-        "onlyhaven_creator_${creator.service}_${creator.id}_${sortMode.apiValue}_${activeTab.name}_${displayMode.name}"
-    }
-    val restorableItemCount = displayedCells.size + (if (isLoadingMore) 3 else 0) + (if (loadMoreError != null) 1 else 0)
-    val gridState = com.example.ui.components.rememberRestorableLazyGridState(
-        scrollKey = scrollKey,
+    val (pagerState, selectMediaTab) = rememberSyncedTabPagerState(
+        selectedTab = activeTab.ordinal,
+        pageCount = CreatorMediaTab.entries.size,
+        onTabSelected = { index ->
+            activeTab = CreatorMediaTab.entries.getOrElse(index) { CreatorMediaTab.ALL }
+        }
+    )
+    val displayTabIndex = if (pagerState.isScrollInProgress) pagerState.targetPage else activeTab.ordinal
+    val displayTab = CreatorMediaTab.entries.getOrElse(displayTabIndex) { CreatorMediaTab.ALL }
+
+    fun scrollKeyForTab(tab: CreatorMediaTab): String =
+        "onlyhaven_creator_${creator.service}_${creator.id}_${sortMode.apiValue}_${tab.name}_${displayMode.name}"
+
+    val allScrollKey = remember(creator.id, creator.service, sortMode, displayMode) { scrollKeyForTab(CreatorMediaTab.ALL) }
+    val imagesScrollKey = remember(creator.id, creator.service, sortMode, displayMode) { scrollKeyForTab(CreatorMediaTab.IMAGES) }
+    val videosScrollKey = remember(creator.id, creator.service, sortMode, displayMode) { scrollKeyForTab(CreatorMediaTab.VIDEOS) }
+
+    val footerExtraCount = (if (isLoadingMore) 3 else 0) + (if (loadMoreError != null) 1 else 0)
+    val allGridState = rememberRestorableLazyGridState(
+        scrollKey = allScrollKey,
         viewModel = viewModel,
-        itemCount = restorableItemCount,
+        itemCount = allCells.size + footerExtraCount,
+        isLoading = isLoading
+    )
+    val imagesGridState = rememberRestorableLazyGridState(
+        scrollKey = imagesScrollKey,
+        viewModel = viewModel,
+        itemCount = imageCells.size + footerExtraCount,
+        isLoading = isLoading
+    )
+    val videosGridState = rememberRestorableLazyGridState(
+        scrollKey = videosScrollKey,
+        viewModel = viewModel,
+        itemCount = videoCells.size + footerExtraCount,
         isLoading = isLoading
     )
 
+    fun gridStateForTab(tab: CreatorMediaTab) = when (tab) {
+        CreatorMediaTab.ALL -> allGridState
+        CreatorMediaTab.IMAGES -> imagesGridState
+        CreatorMediaTab.VIDEOS -> videosGridState
+    }
+    val activeGridState = gridStateForTab(displayTab)
+
     var isModelHeaderVisible by remember { mutableStateOf(true) }
 
-    val nestedScrollConnection = remember(gridState) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val delta = available.y
-                val canCollapse = gridState.layoutInfo.totalItemsCount > 6 && (
-                    gridState.canScrollForward ||
-                        gridState.firstVisibleItemIndex > 0 ||
-                        gridState.firstVisibleItemScrollOffset > 0
-                    )
-                if (delta < -18f && isModelHeaderVisible && canCollapse) {
-                    isModelHeaderVisible = false
-                } else if (delta > 18f && !isModelHeaderVisible) {
-                    isModelHeaderVisible = true
-                }
-                return Offset.Zero
-            }
-        }
-    }
-
-    val isAtTop by remember {
+    val isAtTop by remember(activeGridState) {
         derivedStateOf {
-            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset <= 4
+            activeGridState.firstVisibleItemIndex == 0 && activeGridState.firstVisibleItemScrollOffset <= 4
         }
     }
 
@@ -257,7 +221,7 @@ fun CreatorDetailsScreen(
         }
     }
 
-    LaunchedEffect(activeTab, displayMode, sortMode) {
+    LaunchedEffect(displayTab, displayMode, sortMode) {
         isModelHeaderVisible = true
     }
 
@@ -380,9 +344,9 @@ fun CreatorDetailsScreen(
     }
 
     // Infinite scroll detection
-    val shouldLoadMore = remember {
+    val shouldLoadMore = remember(activeGridState) {
         derivedStateOf {
-            val layoutInfo = gridState.layoutInfo
+            val layoutInfo = activeGridState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisibleItemIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             totalItems > 0 && lastVisibleItemIndex >= totalItems - 6
@@ -542,8 +506,12 @@ fun CreatorDetailsScreen(
                     ) {
                         AnimatedVisibility(
                             visible = isModelHeaderVisible,
-                            enter = AppMotion.DefaultExpandVertically,
-                            exit = AppMotion.DefaultShrinkVertically
+                            enter = AppMotion.DefaultExpandVertically + slideInHorizontally(
+                                animationSpec = AppMotion.DefaultIntOffsetSpec
+                            ) { width -> -(width * AppMotion.HeaderSearchCounterSlideFraction).toInt() },
+                            exit = AppMotion.DefaultShrinkVertically + slideOutHorizontally(
+                                animationSpec = AppMotion.DefaultIntOffsetSpec
+                            ) { width -> -(width * AppMotion.HeaderSearchCounterSlideFraction).toInt() }
                         ) {
                             Column(
                                 modifier = Modifier
@@ -672,29 +640,22 @@ fun CreatorDetailsScreen(
                         }
                         }
 
-                        // 2. Tab Selector Row (ALL, Images, Videos)
-                        val indicatorBias by animateFloatAsState(
-                            targetValue = when (activeTab) {
-                                CreatorMediaTab.ALL -> -1f
-                                CreatorMediaTab.IMAGES -> 0f
-                                CreatorMediaTab.VIDEOS -> 1f
-                            },
-                            animationSpec = AppMotion.DefaultFloatSpec,
-                            label = "creator_tab_indicator_bias"
-                        )
+                        // 2. Tab Selector Row (ALL, Images, Videos) synced 1:1 with horizontal pager
+                        val indicatorBias = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                            .coerceIn(0f, 2f) - 1f
 
                         val allTabColor by animateColorAsState(
-                            targetValue = if (activeTab == CreatorMediaTab.ALL) accent else palette.textSecondary,
+                            targetValue = if (displayTab == CreatorMediaTab.ALL) accent else palette.textSecondary,
                             animationSpec = AppMotion.DefaultColorSpec,
                             label = "all_tab_color"
                         )
                         val imagesTabColor by animateColorAsState(
-                            targetValue = if (activeTab == CreatorMediaTab.IMAGES) accent else palette.textSecondary,
+                            targetValue = if (displayTab == CreatorMediaTab.IMAGES) accent else palette.textSecondary,
                             animationSpec = AppMotion.DefaultColorSpec,
                             label = "images_tab_color"
                         )
                         val videosTabColor by animateColorAsState(
-                            targetValue = if (activeTab == CreatorMediaTab.VIDEOS) accent else palette.textSecondary,
+                            targetValue = if (displayTab == CreatorMediaTab.VIDEOS) accent else palette.textSecondary,
                             animationSpec = AppMotion.DefaultColorSpec,
                             label = "videos_tab_color"
                         )
@@ -713,13 +674,13 @@ fun CreatorDetailsScreen(
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
-                                                onClick = { activeTab = CreatorMediaTab.ALL }
+                                                onClick = { selectMediaTab(CreatorMediaTab.ALL.ordinal) }
                                             ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = "ALL",
-                                            fontWeight = if (activeTab == CreatorMediaTab.ALL) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontWeight = if (displayTab == CreatorMediaTab.ALL) FontWeight.Bold else FontWeight.SemiBold,
                                             color = allTabColor,
                                             fontSize = 14.sp
                                         )
@@ -732,13 +693,13 @@ fun CreatorDetailsScreen(
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
-                                                onClick = { activeTab = CreatorMediaTab.IMAGES }
+                                                onClick = { selectMediaTab(CreatorMediaTab.IMAGES.ordinal) }
                                             ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = "Images",
-                                            fontWeight = if (activeTab == CreatorMediaTab.IMAGES) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontWeight = if (displayTab == CreatorMediaTab.IMAGES) FontWeight.Bold else FontWeight.SemiBold,
                                             color = imagesTabColor,
                                             fontSize = 14.sp
                                         )
@@ -751,13 +712,13 @@ fun CreatorDetailsScreen(
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
-                                                onClick = { activeTab = CreatorMediaTab.VIDEOS }
+                                                onClick = { selectMediaTab(CreatorMediaTab.VIDEOS.ordinal) }
                                             ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = "Videos",
-                                            fontWeight = if (activeTab == CreatorMediaTab.VIDEOS) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontWeight = if (displayTab == CreatorMediaTab.VIDEOS) FontWeight.Bold else FontWeight.SemiBold,
                                             color = videosTabColor,
                                             fontSize = 14.sp
                                         )
@@ -784,186 +745,238 @@ fun CreatorDetailsScreen(
                     }
                 }
 
-                // 3. Instagram-Style 4:5 Vertical Portrait Grid
+                // 3. Instagram-Style 4:5 Vertical Portrait Grid with unified horizontal pager
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .weight(1f)
                 ) {
-                    if (isLoading && mediaItems.isEmpty()) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            userScrollEnabled = false,
-                            contentPadding = PaddingValues(
-                                start = 2.dp,
-                                end = 2.dp,
-                                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
-                                top = 0.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("creator_details_skeleton_grid")
-                        ) {
-                            items(
-                                count = 12,
-                                key = { index -> "creator_media_initial_skeleton_$index" }
-                            ) { index ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(4f / 5f)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .sharedShimmerBackground(staggerIndex = index)
-                                )
+                    ElasticTabHorizontalPager(
+                        state = pagerState,
+                        pageCount = CreatorMediaTab.entries.size,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("creator_details_pager")
+                    ) { page ->
+                        val pageTab = CreatorMediaTab.entries.getOrElse(page) { CreatorMediaTab.ALL }
+                        val pageCells = cellsForTab(pageTab)
+                        val pageGridState = gridStateForTab(pageTab)
+                        val pageNestedScrollConnection = remember(pageGridState) {
+                            object : NestedScrollConnection {
+                                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                    val delta = available.y
+                                    val canCollapse = pageGridState.layoutInfo.totalItemsCount > 6 && (
+                                        pageGridState.canScrollForward ||
+                                            pageGridState.firstVisibleItemIndex > 0 ||
+                                            pageGridState.firstVisibleItemScrollOffset > 0
+                                        )
+                                    if (delta < -18f && isModelHeaderVisible && canCollapse) {
+                                        isModelHeaderVisible = false
+                                    } else if (delta > 18f && !isModelHeaderVisible) {
+                                        isModelHeaderVisible = true
+                                    }
+                                    return Offset.Zero
+                                }
                             }
                         }
-                    } else if (errorMessage != null && mediaItems.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = com.example.ui.components.SettingsTokens.PageGutter, vertical = 20.dp),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            DirectoryEmptyStateCard(
-                                icon = appIcon(AppIconRole.ERROR),
-                                title = "Connection issue",
-                                subtitle = errorMessage ?: "Failed to load media",
-                                actionLabel = "Retry",
-                                onActionClick = { loadMedia(1) },
-                                colors = settingsColors,
-                                modifier = Modifier
-                                    .widthIn(max = 600.dp)
-                                    .testTag("creator_details_error_card")
-                            )
+
+                        val contentState = when {
+                            isLoading && mediaItems.isEmpty() -> 0
+                            errorMessage != null && mediaItems.isEmpty() -> 1
+                            pageCells.isEmpty() -> 2
+                            else -> 3
                         }
-                    } else if (displayedCells.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = com.example.ui.components.SettingsTokens.PageGutter, vertical = 20.dp),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            val showLoadMore = activeTab != CreatorMediaTab.ALL &&
-                                mediaItems.isNotEmpty() &&
-                                canLoadMore &&
-                                !isLoadingMore
-                            DirectoryEmptyStateCard(
-                                icon = appIcon(
-                                    when (activeTab) {
-                                        CreatorMediaTab.ALL -> AppIconRole.GALLERY
-                                        CreatorMediaTab.IMAGES -> AppIconRole.GALLERY
-                                        CreatorMediaTab.VIDEOS -> AppIconRole.VIDEOCAM
-                                    }
-                                ),
-                                title = creatorDetailsEmptyStateTitle(activeTab),
-                                subtitle = if (showLoadMore) {
-                                    "Nothing on loaded pages yet. Load more posts to keep searching."
-                                } else {
-                                    "This creator has no matching media to display."
-                                },
-                                actionLabel = if (showLoadMore) "Load more posts" else null,
-                                onActionClick = if (showLoadMore) {
-                                    { loadMedia(currentPage + 1, append = true, targetSort = sortMode) }
-                                } else null,
-                                colors = settingsColors,
-                                modifier = Modifier
-                                    .widthIn(max = 600.dp)
-                                    .testTag("creator_details_empty_text")
-                            )
-                        }
-                    } else {
-                        val pullRefreshState = rememberPullToRefreshState()
-                        PullToRefreshBox(
-                            state = pullRefreshState,
-                            isRefreshing = isRefreshing,
-                            onRefresh = {
-                                loadMedia(1, append = false, targetSort = sortMode, manualRefresh = true)
-                            },
-                            indicator = {
-                                PullToRefreshDefaults.Indicator(
-                                    state = pullRefreshState,
-                                    isRefreshing = isRefreshing,
-                                    containerColor = settingsColors.cardContainer,
-                                    color = settingsColors.textPrimary,
-                                    modifier = Modifier.align(Alignment.TopCenter)
-                                )
-                            },
+
+                        AnimatedContent(
+                            targetState = contentState,
+                            transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                            label = "creator_details_state_${pageTab.name}",
                             modifier = Modifier.fillMaxSize()
-                        ) {
-                            LazyVerticalGrid(
-                                state = gridState,
-                                columns = GridCells.Fixed(3),
-                                contentPadding = PaddingValues(
-                                    start = 2.dp,
-                                    end = 2.dp,
-                                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
-                                    top = 0.dp
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .nestedScroll(nestedScrollConnection)
-                                    .testTag("creator_details_grid")
-                            ) {
-                                itemsIndexed(
-                                    items = displayedCells,
-                                    key = { idx, cell ->
-                                        "${displayMode.apiValue}_${cell.parentPost.postId.ifEmpty { cell.parentPost.id }}_${cell.targetAttachment.id}_${cell.targetAttachment.sha256}_${cell.attachmentIndex}_$idx"
-                                    }
-                                ) { _, cell ->
-                                    OnlyhavenMediaGridItem(
-                                        mediaItem = cell.parentPost,
-                                        targetAttachment = cell.targetAttachment,
-                                        showMultiBadge = cell.showMultiBadge,
-                                        palette = palette,
-                                        onClick = {
-                                            initialPreviewIndex = cell.attachmentIndex
-                                            selectedPreviewItem = cell.parentPost
+                        ) { state ->
+                            when (state) {
+                                0 -> {
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(3),
+                                        userScrollEnabled = false,
+                                        contentPadding = PaddingValues(
+                                            start = 2.dp,
+                                            end = 2.dp,
+                                            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
+                                            top = 0.dp
+                                        ),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("creator_details_skeleton_grid")
+                                    ) {
+                                        items(
+                                            count = 12,
+                                            key = { index -> "creator_media_initial_skeleton_${pageTab.name}_$index" }
+                                        ) { index ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(4f / 5f)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .sharedShimmerBackground(staggerIndex = index)
+                                            )
                                         }
-                                    )
+                                    }
                                 }
 
-                                if (isLoadingMore) {
-                                    items(
-                                        count = 3,
-                                        key = { idx -> "creator_media_load_more_skeleton_$idx" }
-                                    ) { idx ->
-                                        Box(
+                                1 -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = com.example.ui.components.SettingsTokens.PageGutter, vertical = 20.dp),
+                                        contentAlignment = Alignment.TopCenter
+                                    ) {
+                                        DirectoryEmptyStateCard(
+                                            icon = appIcon(AppIconRole.ERROR),
+                                            title = "Connection issue",
+                                            subtitle = errorMessage ?: "Failed to load media",
+                                            actionLabel = "Retry",
+                                            onActionClick = { loadMedia(1) },
+                                            colors = settingsColors,
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(4f / 5f)
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .sharedShimmerBackground(staggerIndex = idx)
-                                                .testTag("creator_details_load_more_skeleton")
+                                                .widthIn(max = 600.dp)
+                                                .testTag("creator_details_error_card")
                                         )
                                     }
-                                } else if (loadMoreError != null) {
-                                    item(
-                                        key = "creator_media_load_more_error",
-                                        span = { GridItemSpan(maxLineSpan) }
+                                }
+
+                                2 -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = com.example.ui.components.SettingsTokens.PageGutter, vertical = 20.dp),
+                                        contentAlignment = Alignment.TopCenter
                                     ) {
-                                        Box(
+                                        val showLoadMore = pageTab != CreatorMediaTab.ALL &&
+                                            mediaItems.isNotEmpty() &&
+                                            canLoadMore &&
+                                            !isLoadingMore
+                                        DirectoryEmptyStateCard(
+                                            icon = appIcon(
+                                                when (pageTab) {
+                                                    CreatorMediaTab.ALL -> AppIconRole.GALLERY
+                                                    CreatorMediaTab.IMAGES -> AppIconRole.GALLERY
+                                                    CreatorMediaTab.VIDEOS -> AppIconRole.VIDEOCAM
+                                                }
+                                            ),
+                                            title = creatorDetailsEmptyStateTitle(pageTab),
+                                            subtitle = if (showLoadMore) {
+                                                "Nothing on loaded pages yet. Load more posts to keep searching."
+                                            } else {
+                                                "This creator has no matching media to display."
+                                            },
+                                            actionLabel = if (showLoadMore) "Load more posts" else null,
+                                            onActionClick = if (showLoadMore) {
+                                                { loadMedia(currentPage + 1, append = true, targetSort = sortMode) }
+                                            } else null,
+                                            colors = settingsColors,
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            DirectoryEmptyStateCard(
-                                                icon = appIcon(AppIconRole.ERROR),
-                                                title = "Couldn't load more posts",
-                                                subtitle = loadMoreError ?: "Tap retry to continue.",
-                                                actionLabel = "Retry",
-                                                onActionClick = {
-                                                    loadMedia(currentPage + 1, append = true, targetSort = sortMode)
-                                                },
-                                                colors = settingsColors,
-                                                modifier = Modifier
-                                                    .widthIn(max = 600.dp)
-                                                    .testTag("creator_details_load_more_error")
+                                                .widthIn(max = 600.dp)
+                                                .testTag("creator_details_empty_text")
+                                        )
+                                    }
+                                }
+
+                                else -> {
+                                    val pullRefreshState = rememberPullToRefreshState()
+                                    PullToRefreshBox(
+                                        state = pullRefreshState,
+                                        isRefreshing = isRefreshing,
+                                        onRefresh = {
+                                            loadMedia(1, append = false, targetSort = sortMode, manualRefresh = true)
+                                        },
+                                        indicator = {
+                                            PullToRefreshDefaults.Indicator(
+                                                state = pullRefreshState,
+                                                isRefreshing = isRefreshing,
+                                                containerColor = settingsColors.cardContainer,
+                                                color = settingsColors.textPrimary,
+                                                modifier = Modifier.align(Alignment.TopCenter)
                                             )
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        LazyVerticalGrid(
+                                            state = pageGridState,
+                                            columns = GridCells.Fixed(3),
+                                            contentPadding = PaddingValues(
+                                                start = 2.dp,
+                                                end = 2.dp,
+                                                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
+                                                top = 0.dp
+                                            ),
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .nestedScroll(pageNestedScrollConnection)
+                                                .testTag("creator_details_grid")
+                                        ) {
+                                            itemsIndexed(
+                                                items = pageCells,
+                                                key = { idx, cell ->
+                                                    "${pageTab.name}_${displayMode.apiValue}_${cell.parentPost.postId.ifEmpty { cell.parentPost.id }}_${cell.targetAttachment.id}_${cell.targetAttachment.sha256}_${cell.attachmentIndex}_$idx"
+                                                }
+                                            ) { _, cell ->
+                                                OnlyhavenMediaGridItem(
+                                                    mediaItem = cell.parentPost,
+                                                    targetAttachment = cell.targetAttachment,
+                                                    showMultiBadge = cell.showMultiBadge,
+                                                    palette = palette,
+                                                    onClick = {
+                                                        initialPreviewIndex = cell.attachmentIndex
+                                                        selectedPreviewItem = cell.parentPost
+                                                    }
+                                                )
+                                            }
+
+                                            if (isLoadingMore) {
+                                                items(
+                                                    count = 3,
+                                                    key = { idx -> "creator_media_load_more_skeleton_${pageTab.name}_$idx" }
+                                                ) { idx ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .aspectRatio(4f / 5f)
+                                                            .clip(RoundedCornerShape(3.dp))
+                                                            .sharedShimmerBackground(staggerIndex = idx)
+                                                            .testTag("creator_details_load_more_skeleton")
+                                                    )
+                                                }
+                                            } else if (loadMoreError != null) {
+                                                item(
+                                                    key = "creator_media_load_more_error_${pageTab.name}",
+                                                    span = { GridItemSpan(maxLineSpan) }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        DirectoryEmptyStateCard(
+                                                            icon = appIcon(AppIconRole.ERROR),
+                                                            title = "Couldn't load more posts",
+                                                            subtitle = loadMoreError ?: "Tap retry to continue.",
+                                                            actionLabel = "Retry",
+                                                            onActionClick = {
+                                                                loadMedia(currentPage + 1, append = true, targetSort = sortMode)
+                                                            },
+                                                            colors = settingsColors,
+                                                            modifier = Modifier
+                                                                .widthIn(max = 600.dp)
+                                                                .testTag("creator_details_load_more_error")
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -971,9 +984,10 @@ fun CreatorDetailsScreen(
                         }
                     }
 
-                    val showScrollToTop by remember {
+                    val showScrollToTop by remember(activeGridState) {
                         derivedStateOf {
-                            gridState.firstVisibleItemIndex > 2 || (gridState.firstVisibleItemIndex > 0 && gridState.firstVisibleItemScrollOffset > 80)
+                            activeGridState.firstVisibleItemIndex > 2 ||
+                                (activeGridState.firstVisibleItemIndex > 0 && activeGridState.firstVisibleItemScrollOffset > 80)
                         }
                     }
 
@@ -982,7 +996,13 @@ fun CreatorDetailsScreen(
                         onClick = {
                             coroutineScope.launch {
                                 isModelHeaderVisible = true
-                                gridState.scrollToTopAndReset(scrollKey, viewModel)
+                                val currentTab = CreatorMediaTab.entries.getOrElse(pagerState.currentPage) { CreatorMediaTab.ALL }
+                                val currentScrollKey = when (currentTab) {
+                                    CreatorMediaTab.ALL -> allScrollKey
+                                    CreatorMediaTab.IMAGES -> imagesScrollKey
+                                    CreatorMediaTab.VIDEOS -> videosScrollKey
+                                }
+                                gridStateForTab(currentTab).scrollToTopAndReset(currentScrollKey, viewModel)
                             }
                         },
                         modifier = Modifier.align(Alignment.BottomEnd),
@@ -1157,6 +1177,74 @@ internal fun creatorDetailsEmptyStateTitle(tab: CreatorMediaTab): String = when 
     CreatorMediaTab.ALL -> "No posts found"
     CreatorMediaTab.IMAGES -> "No images found"
     CreatorMediaTab.VIDEOS -> "No videos found"
+}
+
+private fun buildCreatorGridCells(
+    items: List<OnlyhavenMediaItem>,
+    tab: CreatorMediaTab,
+    displayMode: OnlyhavenDisplayMode
+): List<CreatorGridCell> = buildList {
+    for (post in items) {
+        val attachments = post.postAttachments.ifEmpty { listOf(post) }
+        if (displayMode == OnlyhavenDisplayMode.COLLAGES) {
+            when (tab) {
+                CreatorMediaTab.ALL -> {
+                    add(
+                        CreatorGridCell(
+                            parentPost = post,
+                            targetAttachment = attachments.first(),
+                            attachmentIndex = 0,
+                            showMultiBadge = post.isMultiMedia
+                        )
+                    )
+                }
+                CreatorMediaTab.IMAGES -> {
+                    val idx = attachments.indexOfFirst { it.kind == "image" || it.kind == "gif" }
+                    if (idx >= 0) {
+                        add(
+                            CreatorGridCell(
+                                parentPost = post,
+                                targetAttachment = attachments[idx],
+                                attachmentIndex = idx,
+                                showMultiBadge = post.isMultiMedia
+                            )
+                        )
+                    }
+                }
+                CreatorMediaTab.VIDEOS -> {
+                    val idx = attachments.indexOfFirst { it.kind == "video" }
+                    if (idx >= 0) {
+                        add(
+                            CreatorGridCell(
+                                parentPost = post,
+                                targetAttachment = attachments[idx],
+                                attachmentIndex = idx,
+                                showMultiBadge = post.isMultiMedia
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            attachments.forEachIndexed { idx, att ->
+                val matchesTab = when (tab) {
+                    CreatorMediaTab.ALL -> true
+                    CreatorMediaTab.IMAGES -> att.kind == "image" || att.kind == "gif"
+                    CreatorMediaTab.VIDEOS -> att.kind == "video"
+                }
+                if (matchesTab) {
+                    add(
+                        CreatorGridCell(
+                            parentPost = post,
+                            targetAttachment = att,
+                            attachmentIndex = idx,
+                            showMultiBadge = false
+                        )
+                    )
+                }
+            }
+        }
+    }
 }
 
 private data class CreatorGridCell(

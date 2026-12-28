@@ -487,9 +487,7 @@ fun OnlyhavenScreen(
 
                             AnimatedContent(
                                 targetState = contentState,
-                                transitionSpec = {
-                                    AppMotion.DefaultFadeIn togetherWith AppMotion.DefaultFadeOut
-                                },
+                                transitionSpec = AppMotion.horizontalStateTransitionSpec(),
                                 label = "onlyhaven_creators_content_state",
                                 modifier = Modifier.fillMaxSize()
                             ) { state ->
@@ -780,9 +778,7 @@ fun OnlyhavenScreen(
 
                             AnimatedContent(
                                 targetState = postsState,
-                                transitionSpec = {
-                                    AppMotion.DefaultFadeIn togetherWith AppMotion.DefaultFadeOut
-                                },
+                                transitionSpec = AppMotion.horizontalStateTransitionSpec(),
                                 label = "onlyhaven_posts_state",
                                 modifier = Modifier.fillMaxSize()
                             ) { state ->

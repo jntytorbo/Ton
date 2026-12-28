@@ -1,7 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
@@ -11,6 +14,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -150,6 +156,63 @@ object AppMotion {
 
     fun defaultScaleFadeOut(targetScale: Float = 0.94f): ExitTransition =
         scaleOut(targetScale = targetScale, animationSpec = DefaultFloatSpec) + DefaultFadeOut
+
+    /** Full-width horizontal enter matching secondary screens (Group B & C). */
+    fun secondaryOverlaySlideIn(): EnterTransition =
+        slideInHorizontally(animationSpec = DefaultIntOffsetSpec) { width -> width } + DefaultFadeIn
+
+    /** Full-width horizontal exit matching secondary screen back navigation (Group B & C). */
+    fun secondaryOverlaySlideOut(): ExitTransition =
+        slideOutHorizontally(animationSpec = DefaultIntOffsetSpec) { width -> width } + DefaultFadeOut
+
+    /** Subtle horizontal slide + fade enter for inline overlay controls (bars/captions). */
+    fun horizontalOverlayControlEnter(): EnterTransition =
+        slideInHorizontally(animationSpec = DefaultIntOffsetSpec) { width ->
+            (width * HeaderSearchCounterSlideFraction).toInt()
+        } + DefaultFadeIn
+
+    /** Subtle horizontal slide + fade exit for inline overlay controls (bars/captions). */
+    fun horizontalOverlayControlExit(): ExitTransition =
+        slideOutHorizontally(animationSpec = DefaultIntOffsetSpec) { width ->
+            (width * HeaderSearchCounterSlideFraction).toInt()
+        } + DefaultFadeOut
+
+    /**
+     * Directional horizontal cross-slide transition for indexed content states
+     * (loading skeleton / error / empty / content), keeping the app's unified horizontal
+     * motion language and configured animation duration.
+     */
+    fun horizontalStateTransitionSpec():
+        AnimatedContentTransitionScope<Int>.() -> ContentTransform = {
+        val isForward = targetState >= initialState
+        val enterOffset = if (isForward) HeaderSearchSlideOffsetFraction else -HeaderSearchCounterSlideFraction
+        val exitOffset = if (isForward) -HeaderSearchCounterSlideFraction else HeaderSearchSlideOffsetFraction
+        ContentTransform(
+            targetContentEnter = slideInHorizontally(animationSpec = DefaultIntOffsetSpec) { width ->
+                (width * enterOffset).toInt()
+            } + DefaultFadeIn,
+            initialContentExit = slideOutHorizontally(animationSpec = DefaultIntOffsetSpec) { width ->
+                (width * exitOffset).toInt()
+            } + DefaultFadeOut,
+            sizeTransform = SizeTransform(clip = true)
+        )
+    }
+
+    /** Directional horizontal cross-slide transition for boolean states (e.g., collapsed vs expanded). */
+    fun horizontalBoolStateTransitionSpec():
+        AnimatedContentTransitionScope<Boolean>.() -> ContentTransform = {
+        val enterOffset = if (targetState) HeaderSearchSlideOffsetFraction else -HeaderSearchCounterSlideFraction
+        val exitOffset = if (targetState) -HeaderSearchCounterSlideFraction else HeaderSearchSlideOffsetFraction
+        ContentTransform(
+            targetContentEnter = slideInHorizontally(animationSpec = DefaultIntOffsetSpec) { width ->
+                (width * enterOffset).toInt()
+            } + DefaultFadeIn,
+            initialContentExit = slideOutHorizontally(animationSpec = DefaultIntOffsetSpec) { width ->
+                (width * exitOffset).toInt()
+            } + DefaultFadeOut,
+            sizeTransform = SizeTransform(clip = false)
+        )
+    }
 
     // Group A: Primary 5 Bottom Tabs (Prominent Directional Full-Width Horizontal Slide + Parallax)
     val TabSlideDurationMs: Int

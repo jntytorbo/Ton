@@ -149,8 +149,8 @@ fun OnlyhavenPreviewOverlay(
 
     AnimatedVisibility(
         visible = parentPost != null,
-        enter = AppMotion.DefaultFadeIn,
-        exit = AppMotion.DefaultFadeOut
+        enter = AppMotion.secondaryOverlaySlideIn(),
+        exit = AppMotion.secondaryOverlaySlideOut()
     ) {
         DisposableEffect(Unit) {
             onDispose {
@@ -266,8 +266,8 @@ fun OnlyhavenPreviewOverlay(
                 // 2. Top Bar Controls with zIndex(10f) to guarantee clicks are never blocked by pager
                 AnimatedVisibility(
                     visible = showControlsOverlay,
-                    enter = AppMotion.DefaultFadeIn,
-                    exit = AppMotion.DefaultFadeOut,
+                    enter = AppMotion.horizontalOverlayControlEnter(),
+                    exit = AppMotion.horizontalOverlayControlExit(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .zIndex(10f)
@@ -460,8 +460,8 @@ fun OnlyhavenPreviewOverlay(
 
                         AnimatedVisibility(
                             visible = showControlsOverlay && !isCurrentPageZoomed,
-                            enter = AppMotion.DefaultFadeIn,
-                            exit = AppMotion.DefaultFadeOut,
+                            enter = AppMotion.horizontalOverlayControlEnter(),
+                            exit = AppMotion.horizontalOverlayControlExit(),
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .fillMaxWidth()
@@ -591,13 +591,19 @@ fun OnlyhavenPreviewOverlay(
                                                 }
                                                 .testTag("preview_description_box")
                                         ) {
-                                            Text(
-                                                text = if (isCaptionExpanded) AnnotatedString(caption) else collapsedText,
-                                                style = captionStyle,
-                                                maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 2,
-                                                overflow = TextOverflow.Clip,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
+                                            androidx.compose.animation.AnimatedContent(
+                                                targetState = isCaptionExpanded,
+                                                transitionSpec = AppMotion.horizontalBoolStateTransitionSpec(),
+                                                label = "preview_caption_expand_state"
+                                            ) { expanded ->
+                                                Text(
+                                                    text = if (expanded) AnnotatedString(caption) else collapsedText,
+                                                    style = captionStyle,
+                                                    maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                                    overflow = TextOverflow.Clip,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
                                         }
                                     }
                                 }

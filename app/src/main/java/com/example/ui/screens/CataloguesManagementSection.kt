@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.TextRange
@@ -82,6 +83,9 @@ import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.decode.DataSource
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.entity.SettingsEntity
@@ -106,9 +110,12 @@ import com.example.network.CustomXhamsterCatalogue
 import com.example.network.XhamsterCatalogScraper
 import com.example.network.XhamsterPerformerSearchResult
 import com.example.network.StashDbApiService
+import com.example.network.StashPerformer
 import com.example.network.StashScene
 import com.example.ui.MainViewModel
+import com.example.ui.components.AppMotion
 import com.example.ui.components.GroupedCard
+import com.example.ui.components.rememberSceneCoverRevealAlphaState
 import com.example.ui.components.SettingsBottomSheetDragHandle
 import com.example.ui.components.SettingsBottomSheetHeader
 import com.example.ui.components.SettingsBottomSheetOptionRow
@@ -142,7 +149,8 @@ data class ManageableCatalogItem(
     val title: String,
     val subtitle: String,
     val badge: String,
-    val defaultName: String = title
+    val defaultName: String = title,
+    val isDeletable: Boolean = true
 )
 
 data class CustomizableCatalogStudio(
@@ -193,29 +201,27 @@ fun CataloguesManagementSection(
             3 + customPornhubCatalogues.size + customXhamsterCatalogues.size + allActors.size + allStudios.size
         )
 
-        if ("STASHDB_TRENDING" !in deletedSet) {
-            list.add(
-                ManageableCatalogItem(
-                    id = "STASHDB_TRENDING",
-                    title = "StashDB - Trending",
-                    subtitle = "StashDB  |  Community",
-                    badge = "Built-in",
-                    defaultName = "StashDB"
-                )
+        list.add(
+            ManageableCatalogItem(
+                id = "STASHDB_TRENDING",
+                title = "StashDB - Trending",
+                subtitle = "StashDB  |  Community",
+                badge = "Built-in",
+                defaultName = "StashDB",
+                isDeletable = false
             )
-        }
+        )
 
-        if ("JAVSTASH_TRENDING" !in deletedSet) {
-            list.add(
-                ManageableCatalogItem(
-                    id = "JAVSTASH_TRENDING",
-                    title = "JAVStash - Trending",
-                    subtitle = "JAVStash  |  Community",
-                    badge = "Built-in",
-                    defaultName = "JAVStash"
-                )
+        list.add(
+            ManageableCatalogItem(
+                id = "JAVSTASH_TRENDING",
+                title = "JAVStash - Trending",
+                subtitle = "JAVStash  |  Community",
+                badge = "Built-in",
+                defaultName = "JAVStash",
+                isDeletable = false
             )
-        }
+        )
 
         if ("SEXMEX_LATEST" !in deletedSet) {
             list.add(
@@ -1123,7 +1129,11 @@ fun CataloguesManagementSection(
                                         editingRankItemId?.let { commitRankEdit(it) }
                                         toggleCatalogVisibility(item.id, checked)
                                     },
-                                    onRequestDelete = { pendingDeleteCatalogue = item },
+                                    onRequestDelete = {
+                                        if (item.isDeletable) {
+                                            pendingDeleteCatalogue = item
+                                        }
+                                    },
                                     dragTranslationProvider = {
                                         when {
                                             isBeingDragged -> computeClampedTranslationY(item.id)
@@ -1456,6 +1466,10 @@ fun CataloguesManagementSection(
 
     // Delete Custom Catalogue Confirmation Bottom Sheet
     pendingDeleteCatalogue?.let { targetCat ->
+        if (!targetCat.isDeletable) {
+            pendingDeleteCatalogue = null
+            return@let
+        }
         val deleteDisplayName = resolveCatalogDisplayName(targetCat.id, targetCat.defaultName, customCatalogNames)
         com.example.ui.components.SettingsConfirmBottomSheet(
             title = "Delete Catalogue",
@@ -1674,78 +1688,84 @@ private fun CatalogManageRow(
                     Modifier
                 }
             )
-            .pointerInput(item.id) {
-                var allowHorizontalSwipe = false
-                detectHorizontalDragGestures(
-                    onDragStart = { startOffset ->
-                        val startEdgeX = if (latestIsRtl) size.width - startOffset.x else startOffset.x
-                        allowHorizontalSwipe = latestReorderEnabled &&
-                            !latestAnyDragActive &&
-                            startEdgeX >= rankZoneWidthPx &&
-                            startEdgeX < (size.width - switchAndHandleZoneWidthPx)
-                        armedForDelete = false
-                        if (allowHorizontalSwipe) {
-                            activeSwipeDragOffset = swipeOffsetX.value
-                        }
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (!allowHorizontalSwipe || !latestReorderEnabled || latestAnyDragActive) {
-                            return@detectHorizontalDragGestures
-                        }
-                        change.consume()
-                        val threshold = latestSwipeThreshold
-                        val maxPull = latestMaxSwipe
-                        val current = activeSwipeDragOffset ?: swipeOffsetX.value
-                        val resistance = if (abs(current) > threshold) 0.35f else 1f
-                        val target = (current + dragAmount * resistance).coerceIn(-maxPull, maxPull)
-                        val crossedNow = abs(target) >= threshold
-                        if (crossedNow && !armedForDelete) {
-                            armedForDelete = true
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        } else if (!crossedNow && armedForDelete) {
-                            armedForDelete = false
-                        }
-                        activeSwipeDragOffset = target
-                    },
-                    onDragEnd = {
-                        if (!allowHorizontalSwipe) return@detectHorizontalDragGestures
-                        allowHorizontalSwipe = false
-                        val finalOffset = activeSwipeDragOffset ?: swipeOffsetX.value
-                        activeSwipeDragOffset = null
-                        val shouldConfirmDelete = latestReorderEnabled &&
-                            !latestAnyDragActive &&
-                            abs(finalOffset) >= latestSwipeThreshold
-                        armedForDelete = false
-                        swipeScope.launch {
-                            swipeOffsetX.snapTo(finalOffset)
-                            swipeOffsetX.animateTo(
-                                targetValue = 0f,
-                                animationSpec = com.example.ui.components.AppMotion.DefaultFloatSpec
-                            )
-                        }
-                        if (shouldConfirmDelete) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onRequestDelete()
-                        }
-                    },
-                    onDragCancel = {
-                        allowHorizontalSwipe = false
-                        val finalOffset = activeSwipeDragOffset ?: swipeOffsetX.value
-                        activeSwipeDragOffset = null
-                        armedForDelete = false
-                        swipeScope.launch {
-                            swipeOffsetX.snapTo(finalOffset)
-                            swipeOffsetX.animateTo(
-                                targetValue = 0f,
-                                animationSpec = com.example.ui.components.AppMotion.DefaultFloatSpec
-                            )
-                        }
+            .then(
+                if (item.isDeletable) {
+                    Modifier.pointerInput(item.id) {
+                        var allowHorizontalSwipe = false
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                val startEdgeX = if (latestIsRtl) size.width - startOffset.x else startOffset.x
+                                allowHorizontalSwipe = latestReorderEnabled &&
+                                    !latestAnyDragActive &&
+                                    startEdgeX >= rankZoneWidthPx &&
+                                    startEdgeX < (size.width - switchAndHandleZoneWidthPx)
+                                armedForDelete = false
+                                if (allowHorizontalSwipe) {
+                                    activeSwipeDragOffset = swipeOffsetX.value
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (!allowHorizontalSwipe || !latestReorderEnabled || latestAnyDragActive) {
+                                    return@detectHorizontalDragGestures
+                                }
+                                change.consume()
+                                val threshold = latestSwipeThreshold
+                                val maxPull = latestMaxSwipe
+                                val current = activeSwipeDragOffset ?: swipeOffsetX.value
+                                val resistance = if (abs(current) > threshold) 0.35f else 1f
+                                val target = (current + dragAmount * resistance).coerceIn(-maxPull, maxPull)
+                                val crossedNow = abs(target) >= threshold
+                                if (crossedNow && !armedForDelete) {
+                                    armedForDelete = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else if (!crossedNow && armedForDelete) {
+                                    armedForDelete = false
+                                }
+                                activeSwipeDragOffset = target
+                            },
+                            onDragEnd = {
+                                if (!allowHorizontalSwipe) return@detectHorizontalDragGestures
+                                allowHorizontalSwipe = false
+                                val finalOffset = activeSwipeDragOffset ?: swipeOffsetX.value
+                                activeSwipeDragOffset = null
+                                val shouldConfirmDelete = latestReorderEnabled &&
+                                    !latestAnyDragActive &&
+                                    abs(finalOffset) >= latestSwipeThreshold
+                                armedForDelete = false
+                                swipeScope.launch {
+                                    swipeOffsetX.snapTo(finalOffset)
+                                    swipeOffsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = com.example.ui.components.AppMotion.DefaultFloatSpec
+                                    )
+                                }
+                                if (shouldConfirmDelete) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onRequestDelete()
+                                }
+                            },
+                            onDragCancel = {
+                                allowHorizontalSwipe = false
+                                val finalOffset = activeSwipeDragOffset ?: swipeOffsetX.value
+                                activeSwipeDragOffset = null
+                                armedForDelete = false
+                                swipeScope.launch {
+                                    swipeOffsetX.snapTo(finalOffset)
+                                    swipeOffsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = com.example.ui.components.AppMotion.DefaultFloatSpec
+                                    )
+                                }
+                            }
+                        )
                     }
-                )
-            }
+                } else {
+                    Modifier
+                }
+            )
             .testTag("catalog_manage_row_${item.id}")
     ) {
-        if (isSwipeRevealed && !isElevatedDrag) {
+        if (item.isDeletable && isSwipeRevealed && !isElevatedDrag) {
             val foregroundContentColor = if (isSwipeArmed) Color.White else settingsColors.danger
             Box(
                 modifier = Modifier
@@ -2146,7 +2166,23 @@ private fun FollowedStudiosLogoCustomizationSection(
                         val pct = (cfg.scale * 100f).roundToInt().coerceAtLeast(1)
                         val isCustomized = studioLogoConfigs.containsKey(studioItem.key)
 
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        val rowRevealAnim = remember(studioItem.key) { Animatable(0f) }
+                        LaunchedEffect(studioItem.key) {
+                            rowRevealAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = AppMotion.DefaultFloatSpec
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    val p = rowRevealAnim.value
+                                    alpha = p
+                                    translationY = (1f - p) * 14f
+                                }
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2266,10 +2302,16 @@ private fun StudioSmallLogoPreview(
         with(density) { (if (asCircle) circleSize else 28.dp).roundToPx().coerceAtLeast(32) }
     }
 
+    val enabledAlpha by animateFloatAsState(
+        targetValue = if (isEnabled) 1f else 0.45f,
+        animationSpec = AppMotion.DefaultFloatSpec,
+        label = "studio_logo_enabled_alpha"
+    )
+
     val containerModifier = if (asCircle) {
         Modifier
             .size(circleSize)
-            .graphicsLayer { alpha = if (isEnabled) 1f else 0.45f }
+            .graphicsLayer { alpha = enabledAlpha }
             .clip(CircleShape)
             .background(if (settingsColors.isLight) Color(0xFF1F222A) else Color(0xFF181A20))
             .border(1.dp, settingsColors.divider, CircleShape)
@@ -2278,7 +2320,7 @@ private fun StudioSmallLogoPreview(
         Modifier
             .width(52.dp)
             .height(28.dp)
-            .graphicsLayer { alpha = if (isEnabled) 1f else 0.45f }
+            .graphicsLayer { alpha = enabledAlpha }
     }
 
     Box(
@@ -2295,12 +2337,43 @@ private fun StudioSmallLogoPreview(
                     .allowHardware(true)
                     .build()
             }
-            AsyncImage(
-                model = logoRequest,
-                contentDescription = studioItem.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
+            val painter = rememberAsyncImagePainter(model = logoRequest)
+            val painterState = painter.state
+            val isLoaded = painterState is AsyncImagePainter.State.Success
+            val isError = painterState is AsyncImagePainter.State.Error
+            val wasMemoryCacheHit = (painterState as? AsyncImagePainter.State.Success)
+                ?.result?.dataSource == DataSource.MEMORY_CACHE
+            val revealAlpha = rememberSceneCoverRevealAlphaState(
+                isImageLoaded = isLoaded,
+                isImageError = isError,
+                wasMemoryCacheHit = wasMemoryCacheHit,
+                label = "studio_logo_reveal_alpha"
             )
+            Text(
+                text = studioItem.name.take(3).uppercase(),
+                color = if (asCircle) Color.White else palette.textSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.graphicsLayer {
+                    alpha = 1f - revealAlpha.value
+                }
+            )
+            if (!isError) {
+                androidx.compose.foundation.Image(
+                    painter = painter,
+                    contentDescription = studioItem.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = revealAlpha.value
+                            alpha = p
+                            val scale = 0.92f + (0.08f * p)
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                )
+            }
         } else if (studioItem.fallbackDrawableRes != null) {
             androidx.compose.foundation.Image(
                 painter = painterResource(id = studioItem.fallbackDrawableRes),
@@ -2321,6 +2394,7 @@ private fun StudioSmallLogoPreview(
 
 private enum class SceneCardActionsStep {
     MENU,
+    PERFORMER_PICKER,
     DOWNLOAD_SCENE,
     LOGO_CUSTOMIZER,
     CONFIRM_BLOCK
@@ -2336,6 +2410,9 @@ fun SceneCardStudioActionsBottomSheet(
     isLogoVisibleOnCard: Boolean,
     isBetaTest: Boolean = false,
     isSceneSaved: Boolean = false,
+    performers: List<StashPerformer> = emptyList(),
+    onSelectPerformer: ((StashPerformer) -> Unit)? = null,
+    onGoToStudio: (() -> Unit)? = null,
     onToggleSaveScene: (() -> Unit)? = null,
     onDownloadScene: (() -> Unit)? = null,
     onEnterDownloadStep: (() -> Unit)? = null,
@@ -2435,8 +2512,55 @@ fun SceneCardStudioActionsBottomSheet(
                                 colors = sheetColors
                             )
 
-                            GroupedCard(colors = sheetColors) {
-                                if (onToggleSaveScene != null) {
+                            val menuItems = mutableListOf<@Composable () -> Unit>()
+
+                            if (onSelectPerformer != null && performers.isNotEmpty()) {
+                                val hasMultiple = performers.size > 1
+                                val singlePerformer = performers.first()
+                                menuItems.add {
+                                    SettingsBottomSheetOptionRow(
+                                        title = stringResource(
+                                            if (hasMultiple) R.string.quick_actions_go_to_performers
+                                            else R.string.quick_actions_go_to_performer
+                                        ),
+                                        subtitle = if (hasMultiple) {
+                                            stringResource(R.string.quick_actions_choose_performer_subtitle, performers.size)
+                                        } else {
+                                            singlePerformer.name.ifBlank {
+                                                stringResource(R.string.quick_actions_go_to_performer_subtitle)
+                                            }
+                                        },
+                                        iconRole = AppIconRole.ACTOR,
+                                        showChevron = true,
+                                        onClick = {
+                                            if (hasMultiple) {
+                                                currentStep = SceneCardActionsStep.PERFORMER_PICKER
+                                            } else {
+                                                onSelectPerformer(singlePerformer)
+                                            }
+                                        },
+                                        colors = sheetColors,
+                                        modifier = Modifier.testTag("scene_actions_go_to_performer")
+                                    )
+                                }
+                            }
+
+                            if (onGoToStudio != null && studioName.isNotBlank()) {
+                                menuItems.add {
+                                    SettingsBottomSheetOptionRow(
+                                        title = stringResource(R.string.quick_actions_go_to_studio),
+                                        subtitle = stringResource(R.string.quick_actions_go_to_studio_subtitle, studioName),
+                                        iconRole = AppIconRole.STUDIO,
+                                        showChevron = true,
+                                        onClick = onGoToStudio,
+                                        colors = sheetColors,
+                                        modifier = Modifier.testTag("scene_actions_go_to_studio")
+                                    )
+                                }
+                            }
+
+                            if (onToggleSaveScene != null) {
+                                menuItems.add {
                                     SettingsBottomSheetOptionRow(
                                         title = if (isSceneSaved) "Remove from Saved" else "Add to Saved",
                                         subtitle = if (isSceneSaved) "Saved in your Vault" else "Save this scene to your Vault",
@@ -2457,10 +2581,11 @@ fun SceneCardStudioActionsBottomSheet(
                                         colors = sheetColors,
                                         modifier = Modifier.testTag("scene_actions_toggle_save")
                                     )
-                                    SettingsDivider(colors = sheetColors)
                                 }
+                            }
 
-                                if (inlineDownloadContent != null || onDownloadScene != null) {
+                            if (inlineDownloadContent != null || onDownloadScene != null) {
+                                menuItems.add {
                                     SettingsBottomSheetOptionRow(
                                         title = "Download",
                                         subtitle = "Choose quality & add to offline downloads",
@@ -2477,12 +2602,11 @@ fun SceneCardStudioActionsBottomSheet(
                                         colors = sheetColors,
                                         modifier = Modifier.testTag("scene_actions_download")
                                     )
-                                    if (studioName.isNotBlank()) {
-                                        SettingsDivider(colors = sheetColors)
-                                    }
                                 }
+                            }
 
-                                if (studioName.isNotBlank()) {
+                            if (studioName.isNotBlank()) {
+                                menuItems.add {
                                     SettingsBottomSheetOptionRow(
                                         title = "Logo On Landscape",
                                         subtitle = if (isLogoVisibleOnCard) "Visible on cards" else "Hidden on cards",
@@ -2505,6 +2629,17 @@ fun SceneCardStudioActionsBottomSheet(
                                         colors = sheetColors,
                                         modifier = Modifier.testTag("scene_actions_logo_on_landscape")
                                     )
+                                }
+                            }
+
+                            if (menuItems.isNotEmpty()) {
+                                GroupedCard(colors = sheetColors) {
+                                    menuItems.forEachIndexed { idx, row ->
+                                        row()
+                                        if (idx < menuItems.lastIndex) {
+                                            SettingsDivider(colors = sheetColors)
+                                        }
+                                    }
                                 }
                             }
 
@@ -2538,6 +2673,117 @@ fun SceneCardStudioActionsBottomSheet(
                                             colors = sheetColors,
                                             modifier = Modifier.testTag("scene_actions_block_studio")
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SceneCardActionsStep.PERFORMER_PICKER -> {
+                        val context = LocalContext.current
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("scene_actions_performer_picker_panel"),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SettingsBottomSheetHeader(
+                                title = stringResource(R.string.quick_actions_select_performer_title),
+                                subtitle = stringResource(R.string.quick_actions_select_performer_subtitle),
+                                leadingAction = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(SettingsTokens.TopBarButtonSize)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .background(sheetColors.buttonContainer)
+                                            .clickable { currentStep = SceneCardActionsStep.MENU }
+                                            .testTag("scene_actions_performer_picker_back_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.BACK),
+                                            contentDescription = "Back",
+                                            tint = sheetColors.textPrimary,
+                                            modifier = Modifier.size(SettingsTokens.TopBarButtonIconSize)
+                                        )
+                                    }
+                                },
+                                onClose = onDismiss,
+                                colors = sheetColors
+                            )
+
+                            GroupedCard(colors = sheetColors) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 360.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    performers.forEachIndexed { idx, perf ->
+                                        val cleanPerfName = perf.name.trim().ifBlank { "Performer" }
+                                        val perfImageUrl = perf.imageUrl?.trim().orEmpty()
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 56.dp)
+                                                .clickable {
+                                                    onSelectPerformer?.invoke(perf)
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                                .testTag("scene_actions_performer_picker_item_$idx"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(sheetColors.buttonContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (perfImageUrl.isNotEmpty()) {
+                                                    val avatarReq = remember(context, perfImageUrl) {
+                                                        ImageRequest.Builder(context)
+                                                            .data(perfImageUrl)
+                                                            .size(128, 128)
+                                                            .crossfade(true)
+                                                            .allowHardware(true)
+                                                            .build()
+                                                    }
+                                                    AsyncImage(
+                                                        model = avatarReq,
+                                                        contentDescription = cleanPerfName,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .privacyImageBlur(isBetaTest)
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = cleanPerfName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                                        color = sheetColors.textSecondary,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+
+                                            Text(
+                                                text = cleanPerfName,
+                                                color = sheetColors.textPrimary,
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+
+                                            SettingsNavigationChevron()
+                                        }
+                                        if (idx < performers.lastIndex) {
+                                            SettingsDivider(colors = sheetColors)
+                                        }
                                     }
                                 }
                             }
