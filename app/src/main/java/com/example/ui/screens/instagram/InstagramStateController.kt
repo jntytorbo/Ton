@@ -1136,7 +1136,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         applySavedState(post, targetSaved)
 
         viewModelScope.launch {
-            when (val res = InstagramClient.toggleSavePost(session, post.id, targetSaved, shortcode = post.code)) {
+            when (val res = InstagramClient.toggleSavePost(session, post.id, targetSaved, shortcode = post.code, ownerId = post.owner.id)) {
                 is InstagramApiResult.Success -> {
                     val nowSaved = res.data
                     if (nowSaved != targetSaved) {

@@ -158,6 +158,59 @@ internal object InstagramWebBridge {
     @Volatile
     private var profileReelsTemplate: CapturedGraphTemplate? = null
 
+    private const val SAVE_TPL_PREFS_NAME = "ig_save_tpl_cache_v1"
+    private const val SAVE_TPL_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+
+    data class CapturedSaveTemplate(
+        val kind: String, // "REST" or "GRAPHQL"
+        val isSaveAction: Boolean,
+        val urlTemplate: String,
+        val friendlyName: String,
+        val formBodyTemplate: String,
+        val contentType: String,
+        val headers: Map<String, String>,
+        val capturedAtMs: Long = System.currentTimeMillis()
+    )
+
+    data class SaveReplayRequest(
+        val url: String,
+        val formBody: String?,
+        val extraHeaders: Map<String, String>,
+        val kind: String
+    )
+
+    data class SaveLearnResult(
+        val succeeded: Boolean = false,
+        val alreadyInDesiredState: Boolean = false,
+        val authRequired: Boolean = false,
+        val challengeUrl: String = "",
+        val rateLimited: Boolean = false,
+        val capturedStatus: Int = 0,
+        val capturedUrl: String = "",
+        val capturedBodySnippet: String = "",
+        val diagnostic: String = ""
+    )
+
+    @Volatile
+    private var saveTplUserId: String = ""
+    @Volatile
+    private var saveTplLoadedFromDisk: Boolean = false
+    @Volatile
+    private var saveActionTemplate: CapturedSaveTemplate? = null
+    @Volatile
+    private var unsaveActionTemplate: CapturedSaveTemplate? = null
+    @Volatile
+    private var activeLearnMediaId: String = ""
+    @Volatile
+    private var activeLearnOwnerId: String = ""
+    @Volatile
+    private var activeLearnTargetSave: Boolean? = null
+
+    private val REST_SAVE_PATH_REGEX = Regex(
+        """(/(?:api/v1/)?(?:web/save|media)/)(\d+(?:_\d+)?)(/(?:save|unsave)/?)(?:\?.*)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private const val SPY_INSTALL_JS = """
 (function() {
   if (window.__igSpyInstalled) return;
@@ -173,7 +226,10 @@ internal object InstagramWebBridge {
       l.indexOf('/api/v1/users/web_profile_info') >= 0 ||
       l.indexOf('/api/v1/users/') >= 0 ||
       l.indexOf('/api/v1/clips/user') >= 0 ||
-      l.indexOf('/api/v1/accounts/current_user') >= 0;
+      l.indexOf('/api/v1/accounts/current_user') >= 0 ||
+      l.indexOf('/api/v1/web/save/') >= 0 ||
+      l.indexOf('/web/save/') >= 0 ||
+      (l.indexOf('/api/v1/media/') >= 0 && (l.indexOf('/save') >= 0 || l.indexOf('/unsave') >= 0));
   }
 
   function recordHeaders(h) {
@@ -398,6 +454,15 @@ internal object InstagramWebBridge {
                 }
             }
 
+            captureSaveTemplateIfMatch(
+                url = url,
+                status = status,
+                body = body,
+                reqBody = reqBody,
+                friendlyName = friendlyName,
+                headers = parsedHeaders
+            )
+
             val myEpoch = captureEpoch.get()
             // Parse JSON once on a background thread and signal waiting coroutines immediately
             bridgeParseScope.launch {
@@ -473,6 +538,13 @@ internal object InstagramWebBridge {
         profilePostsTemplate = null
         profileReelsTemplate = null
         lastCapturedHeaders = emptyMap()
+        saveActionTemplate = null
+        unsaveActionTemplate = null
+        saveTplUserId = ""
+        saveTplLoadedFromDisk = false
+        activeLearnMediaId = ""
+        activeLearnOwnerId = ""
+        activeLearnTargetSave = null
         currentLoadedUserId = ""
         currentLoadedSessionId = ""
         currentPageKind = ""
@@ -1692,5 +1764,601 @@ internal object InstagramWebBridge {
             id = id.multiply(base).add(java.math.BigInteger.valueOf(idx.toLong()))
         }
         return if (id > java.math.BigInteger.ZERO) id.toString() else null
+    }
+
+    private fun hydrateSaveTemplatesFromDiskIfNeeded(context: Context, dsUserId: String) {
+        if (dsUserId.isBlank()) return
+        if (saveTplLoadedFromDisk && saveTplUserId == dsUserId) return
+        saveTplUserId = dsUserId
+        saveTplLoadedFromDisk = true
+        saveActionTemplate = null
+        unsaveActionTemplate = null
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(SAVE_TPL_PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getString("user_id", "") != dsUserId) return
+            val now = System.currentTimeMillis()
+            readTemplateFromPrefs(prefs, "save_tpl", true, now)?.let { saveActionTemplate = it }
+            readTemplateFromPrefs(prefs, "unsave_tpl", false, now)?.let { unsaveActionTemplate = it }
+        }
+    }
+
+    private fun readTemplateFromPrefs(
+        prefs: android.content.SharedPreferences,
+        key: String,
+        isSaveAction: Boolean,
+        nowMs: Long
+    ): CapturedSaveTemplate? {
+        val raw = prefs.getString(key, null)?.takeIf { it.isNotBlank() } ?: return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val capturedAt = obj.optLong("capturedAtMs", 0L)
+        if (capturedAt <= 0L || nowMs - capturedAt > SAVE_TPL_TTL_MS) return null
+        val urlTpl = obj.optString("urlTemplate")
+        if (urlTpl.isBlank()) return null
+        val headersMap = linkedMapOf<String, String>()
+        obj.optJSONObject("headers")?.let { hObj ->
+            val keys = hObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = hObj.optString(k)
+                if (v.isNotBlank()) headersMap[k] = v
+            }
+        }
+        return CapturedSaveTemplate(
+            kind = obj.optString("kind", "REST"),
+            isSaveAction = isSaveAction,
+            urlTemplate = urlTpl,
+            friendlyName = obj.optString("friendlyName"),
+            formBodyTemplate = obj.optString("formBodyTemplate"),
+            contentType = obj.optString("contentType"),
+            headers = headersMap,
+            capturedAtMs = capturedAt
+        )
+    }
+
+    private fun persistSaveTemplate(dsUserId: String, template: CapturedSaveTemplate) {
+        val ctx = InstagramSessionStore.getAppContext() ?: return
+        if (dsUserId.isBlank()) return
+        runCatching {
+            val prefs = ctx.getSharedPreferences(SAVE_TPL_PREFS_NAME, Context.MODE_PRIVATE)
+            val obj = JSONObject().apply {
+                put("kind", template.kind)
+                put("urlTemplate", template.urlTemplate)
+                put("friendlyName", template.friendlyName)
+                put("formBodyTemplate", template.formBodyTemplate)
+                put("contentType", template.contentType)
+                put("capturedAtMs", template.capturedAtMs)
+                put("headers", JSONObject(template.headers))
+            }
+            val key = if (template.isSaveAction) "save_tpl" else "unsave_tpl"
+            prefs.edit()
+                .putString("user_id", dsUserId)
+                .putString(key, obj.toString())
+                .apply()
+        }
+    }
+
+    fun getCachedSaveTemplate(
+        context: Context,
+        dsUserId: String,
+        shouldSave: Boolean
+    ): CapturedSaveTemplate? {
+        hydrateSaveTemplatesFromDiskIfNeeded(context, dsUserId)
+        return if (shouldSave) saveActionTemplate else unsaveActionTemplate
+    }
+
+    fun invalidateSaveTemplate(context: Context, dsUserId: String, shouldSave: Boolean) {
+        if (shouldSave) saveActionTemplate = null else unsaveActionTemplate = null
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(SAVE_TPL_PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getString("user_id", "") == dsUserId) {
+                val key = if (shouldSave) "save_tpl" else "unsave_tpl"
+                prefs.edit().remove(key).apply()
+            }
+        }
+    }
+
+    fun clearAllSaveTemplates(context: Context? = InstagramSessionStore.getAppContext()) {
+        saveActionTemplate = null
+        unsaveActionTemplate = null
+        saveTplUserId = ""
+        saveTplLoadedFromDisk = false
+        if (context != null) {
+            runCatching {
+                context.applicationContext.getSharedPreferences(SAVE_TPL_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+            }
+        }
+    }
+
+    fun buildSaveReplayRequest(
+        template: CapturedSaveTemplate,
+        numericId: String,
+        ownerId: String,
+        session: InstagramSession
+    ): SaveReplayRequest {
+        val compositeId = if (ownerId.isNotBlank() && ownerId.all { it.isDigit() }) "${numericId}_${ownerId}" else numericId
+        val url = template.urlTemplate
+            .replace("{ID_WITH_OWNER}", compositeId)
+            .replace("{ID}", numericId)
+        val extraHeaders = linkedMapOf<String, String>()
+        template.headers.forEach { (k, v) ->
+            val lk = k.lowercase(Locale.US)
+            if (lk != "x-csrftoken" && lk != "x-fb-friendly-name" && v.isNotBlank()) {
+                extraHeaders[lk] = v
+            }
+        }
+        if (template.kind == "GRAPHQL" && template.friendlyName.isNotBlank()) {
+            extraHeaders["x-fb-friendly-name"] = template.friendlyName
+        }
+        if (template.contentType.isNotBlank()) {
+            extraHeaders["content-type"] = template.contentType
+        }
+        val liveLsd = lastCapturedHeaders["x-fb-lsd"].orEmpty().ifBlank { session.lsdToken }
+        val liveDtsg = session.fbDtsg
+        val formBody = if (template.formBodyTemplate.isBlank()) {
+            ""
+        } else {
+            val parts = template.formBodyTemplate.split('&').map { pair ->
+                val idx = pair.indexOf('=')
+                if (idx <= 0) return@map pair
+                val k = pair.substring(0, idx)
+                val v = pair.substring(idx + 1)
+                when (k) {
+                    "variables" -> {
+                        val decoded = runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+                        val patched = decoded
+                            .replace("\"{ID_NUM}\"", numericId)
+                            .replace("{ID_WITH_OWNER}", compositeId)
+                            .replace("{ID}", numericId)
+                        "variables=" + java.net.URLEncoder.encode(patched, "UTF-8")
+                    }
+                    "fb_dtsg" -> {
+                        if (liveDtsg.isNotBlank()) "fb_dtsg=" + java.net.URLEncoder.encode(liveDtsg, "UTF-8") else pair
+                    }
+                    "lsd" -> {
+                        if (liveLsd.isNotBlank()) "lsd=" + java.net.URLEncoder.encode(liveLsd, "UTF-8") else pair
+                    }
+                    else -> {
+                        val decoded = runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+                        val patched = decoded
+                            .replace("{ID_WITH_OWNER}", compositeId)
+                            .replace("{ID}", numericId)
+                        if (patched != decoded) "$k=" + java.net.URLEncoder.encode(patched, "UTF-8") else pair
+                    }
+                }
+            }
+            parts.joinToString("&")
+        }
+        return SaveReplayRequest(
+            url = url,
+            formBody = formBody,
+            extraHeaders = extraHeaders,
+            kind = template.kind
+        )
+    }
+
+    private fun extractFormParam(formBody: String, targetKey: String): String {
+        if (formBody.isBlank()) return ""
+        for (pair in formBody.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            if (pair.substring(0, idx) == targetKey) {
+                val raw = pair.substring(idx + 1)
+                return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+            }
+        }
+        return ""
+    }
+
+    private fun replaceTargetIdInJson(node: Any?, targetPk: String, targetComposite: String): Any? {
+        return when (node) {
+            is JSONObject -> {
+                val keys = node.keys()
+                val updated = JSONObject()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = node.opt(k)
+                    updated.put(k, replaceTargetIdInJson(v, targetPk, targetComposite))
+                }
+                updated
+            }
+            is org.json.JSONArray -> {
+                val arr = org.json.JSONArray()
+                for (i in 0 until node.length()) {
+                    arr.put(replaceTargetIdInJson(node.opt(i), targetPk, targetComposite))
+                }
+                arr
+            }
+            is String -> {
+                when {
+                    targetComposite.isNotBlank() && node == targetComposite -> "{ID_WITH_OWNER}"
+                    targetPk.length >= 10 && node == targetPk -> "{ID}"
+                    targetPk.length >= 10 && node.startsWith("${targetPk}_") -> "{ID_WITH_OWNER}"
+                    else -> node
+                }
+            }
+            is Number -> {
+                if (targetPk.length >= 10 && node.toString() == targetPk) "{ID_NUM}" else node
+            }
+            else -> node
+        }
+    }
+
+    private fun isSaveResponseJsonAcceptable(status: Int, body: String): Boolean {
+        if (status !in 200..299) return false
+        var norm = body.trim()
+        if (norm.startsWith("for (;;);")) norm = norm.removePrefix("for (;;);").trim()
+        if (!norm.startsWith("{")) return false
+        val json = runCatching { JSONObject(norm) }.getOrNull() ?: return false
+        val st = json.optString("status").trim().lowercase(Locale.US)
+        if (st == "fail" || json.optBoolean("require_login", false) || json.optBoolean("spam", false)) return false
+        val errs = json.optJSONArray("errors")
+        if (errs != null && errs.length() > 0 && json.optJSONObject("data") == null) return false
+        val msg = json.optString("message").lowercase(Locale.US)
+        if (msg.contains("error") || msg.contains("fail") || msg.contains("not found") || msg.contains("login_required")) return false
+        return true
+    }
+
+    private fun classifySavePayload(url: String, reqBody: String, friendlyName: String): Boolean? {
+        val lowerUrl = url.lowercase(Locale.US)
+        val restMatch = REST_SAVE_PATH_REGEX.find(url)
+        if (restMatch != null) {
+            return restMatch.groupValues.getOrNull(3)?.contains("unsave", ignoreCase = true) != true
+        }
+        if (lowerUrl.contains("/api/graphql") || lowerUrl.contains("/graphql/query")) {
+            val effectiveFn = friendlyName.ifBlank { extractFormParam(reqBody, "fb_api_req_friendly_name") }
+                .lowercase(Locale.US)
+            val isUnrelated = (effectiveFn.contains("savedposts") ||
+                effectiveFn.contains("saved_posts") ||
+                effectiveFn.contains("collection") ||
+                effectiveFn.contains("feed") ||
+                effectiveFn.contains("profile") ||
+                effectiveFn.contains("timeline")) &&
+                !effectiveFn.contains("mutation")
+            if (isUnrelated) return null
+            return when {
+                effectiveFn.contains("unsave") -> false
+                effectiveFn.contains("savemedia") || effectiveFn.contains("save_media") ||
+                    (effectiveFn.contains("save") && effectiveFn.contains("mutation")) -> true
+                else -> null
+            }
+        }
+        return null
+    }
+
+    private fun captureSaveTemplateIfMatch(
+        url: String,
+        status: Int,
+        body: String,
+        reqBody: String,
+        friendlyName: String,
+        headers: Map<String, String>
+    ) {
+        val actionIsSave = classifySavePayload(url, reqBody, friendlyName) ?: return
+        if (!isSaveResponseJsonAcceptable(status, body)) return
+        val dsUserId = InstagramSessionStore.session.value.dsUserId
+        if (dsUserId.isBlank()) return
+
+        val filteredHeaders = linkedMapOf<String, String>()
+        headers.forEach { (k, v) ->
+            val lk = k.lowercase(Locale.US)
+            if (lk != "x-csrftoken" && lk != "x-fb-friendly-name" && v.isNotBlank()) {
+                filteredHeaders[lk] = v
+            }
+        }
+
+        val restMatch = REST_SAVE_PATH_REGEX.find(url)
+        if (restMatch != null) {
+            val prefix = restMatch.groupValues[1]
+            val matchedId = restMatch.groupValues[2]
+            val suffix = restMatch.groupValues[3]
+            val placeholder = if (matchedId.contains('_')) "{ID_WITH_OWNER}" else "{ID}"
+            val fullUrlTpl = url.replaceRange(restMatch.range, "$prefix$placeholder$suffix")
+            val contentType = if (reqBody.isBlank()) "application/x-www-form-urlencoded" else "application/x-www-form-urlencoded"
+            val tpl = CapturedSaveTemplate(
+                kind = "REST",
+                isSaveAction = actionIsSave,
+                urlTemplate = fullUrlTpl,
+                friendlyName = "",
+                formBodyTemplate = reqBody,
+                contentType = contentType,
+                headers = filteredHeaders
+            )
+            val oppositeAction = !actionIsSave
+            val oppSuffix = if (oppositeAction) suffix.replace("unsave", "save", ignoreCase = true) else suffix.replace("/save", "/unsave", ignoreCase = true)
+            val oppTpl = tpl.copy(
+                isSaveAction = oppositeAction,
+                urlTemplate = url.replaceRange(restMatch.range, "$prefix$placeholder$oppSuffix")
+            )
+            saveTplUserId = dsUserId
+            saveTplLoadedFromDisk = true
+            if (actionIsSave) {
+                saveActionTemplate = tpl
+                unsaveActionTemplate = oppTpl
+            } else {
+                unsaveActionTemplate = tpl
+                saveActionTemplate = oppTpl
+            }
+            persistSaveTemplate(dsUserId, tpl)
+            persistSaveTemplate(dsUserId, oppTpl)
+            return
+        }
+
+        // GraphQL mutation capture
+        val targetPk = activeLearnMediaId.substringBefore('_').trim()
+        val targetComposite = when {
+            activeLearnMediaId.contains('_') -> activeLearnMediaId.trim()
+            targetPk.isNotBlank() && activeLearnOwnerId.isNotBlank() -> "${targetPk}_${activeLearnOwnerId}"
+            else -> ""
+        }
+        val effectiveFn = friendlyName.ifBlank { extractFormParam(reqBody, "fb_api_req_friendly_name") }
+        val patchedBody = if (reqBody.isNotBlank() && targetPk.length >= 10) {
+            reqBody.split('&').joinToString("&") { pair ->
+                val idx = pair.indexOf('=')
+                if (idx <= 0) return@joinToString pair
+                val k = pair.substring(0, idx)
+                val v = pair.substring(idx + 1)
+                if (k == "variables") {
+                    val decoded = runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+                    val parsed = runCatching { JSONObject(decoded) }.getOrNull()
+                    if (parsed != null) {
+                        val replaced = replaceTargetIdInJson(parsed, targetPk, targetComposite)
+                        "variables=" + java.net.URLEncoder.encode(replaced.toString(), "UTF-8")
+                    } else pair
+                } else {
+                    pair
+                }
+            }
+        } else {
+            ""
+        }
+        // Only persist GraphQL template when we actually parameterized the media ID safely
+        if (patchedBody.contains("{ID")) {
+            val tpl = CapturedSaveTemplate(
+                kind = "GRAPHQL",
+                isSaveAction = actionIsSave,
+                urlTemplate = url.ifBlank { "$BASE_URL/api/graphql" },
+                friendlyName = effectiveFn,
+                formBodyTemplate = patchedBody,
+                contentType = "application/x-www-form-urlencoded",
+                headers = filteredHeaders
+            )
+            saveTplUserId = dsUserId
+            saveTplLoadedFromDisk = true
+            if (actionIsSave) saveActionTemplate = tpl else unsaveActionTemplate = tpl
+            persistSaveTemplate(dsUserId, tpl)
+        }
+    }
+
+    private suspend fun evalJsJson(wv: WebView, script: String): JSONObject? = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont ->
+            wv.evaluateJavascript(script) { raw ->
+                if (!cont.isActive) return@evaluateJavascript
+                val decoded = decodeJsString(raw)
+                cont.resume(runCatching { JSONObject(decoded) }.getOrNull())
+            }
+        }
+    }
+
+    private fun bookmarkProbeScript(doClick: Boolean): String {
+        val clickFlag = if (doClick) "true" else "false"
+        return """
+            (function() {
+              try {
+                var root = document.querySelector('article') || document.querySelector('main') || document;
+                var svgs = Array.prototype.slice.call(root.querySelectorAll('svg'));
+                var saveWords = ['save', 'bookmark', 'حفظ', 'enregistrer', 'guardar', 'speichern', 'kaydet', 'salvar', 'salva', 'сохранить'];
+                var removeWords = ['remove', 'unsave', 'saved', 'إزالة', 'ازالة', 'محفوظ', 'إلغاء الحفظ', 'supprimer', 'enregistré', 'quitar', 'guardado', 'entfernen', 'kaldır', 'remover', 'salvo', 'rimuovi', 'удалить'];
+                var candidates = [];
+                for (var i = 0; i < svgs.length; i++) {
+                  var svg = svgs[i];
+                  var rect = svg.getBoundingClientRect();
+                  if (!rect || rect.width < 12 || rect.height < 12 || rect.width > 48 || rect.height > 48) continue;
+                  var aria = String(svg.getAttribute('aria-label') || '').trim();
+                  var parentBtn = svg.closest('button, [role="button"], div[tabindex="0"]') || svg.parentElement;
+                  var btnAria = parentBtn ? String(parentBtn.getAttribute('aria-label') || '').trim() : '';
+                  var label = (aria + ' ' + btnAria).toLowerCase();
+
+                  var poly = svg.querySelector('polygon');
+                  var path = svg.querySelector('path');
+                  var polyPoints = poly ? String(poly.getAttribute('points') || '').replace(/\s+/g, ' ').trim() : '';
+                  var pathD = path ? String(path.getAttribute('d') || '').trim() : '';
+                  var isHollowGeom = polyPoints.indexOf('20 21 12 13.44 4 21') === 0 || (poly && polyPoints.indexOf('13.44') >= 0 && String(poly.getAttribute('fill') || 'none').toLowerCase() === 'none');
+                  var isFilledGeom = (pathD.indexOf('M20 22a') === 0) || (poly && polyPoints.indexOf('13.44') >= 0 && String(poly.getAttribute('fill') || '').toLowerCase() !== 'none');
+
+                  var hasRemoveWord = removeWords.some(function(w) { return label.indexOf(w) >= 0; });
+                  var hasSaveWord = saveWords.some(function(w) { return label.indexOf(w) >= 0; });
+                  if (!isHollowGeom && !isFilledGeom && !hasRemoveWord && !hasSaveWord) continue;
+                  if (label.indexOf('collection') >= 0 && !isHollowGeom && !isFilledGeom) continue;
+
+                  var state = 'unknown';
+                  if (hasRemoveWord) state = 'saved';
+                  else if (hasSaveWord) state = 'unsaved';
+                  else if (isFilledGeom) state = 'saved';
+                  else if (isHollowGeom) state = 'unsaved';
+
+                  candidates.push({
+                    btn: parentBtn,
+                    state: state,
+                    top: rect.top,
+                    right: rect.right,
+                    score: (isHollowGeom || isFilledGeom ? 10 : 0) + (hasRemoveWord || hasSaveWord ? 5 : 0)
+                  });
+                }
+                if (candidates.length === 0) {
+                  return JSON.stringify({ found: false, url: location.href });
+                }
+                candidates.sort(function(a, b) {
+                  if (b.score !== a.score) return b.score - a.score;
+                  return a.top - b.top;
+                });
+                var best = candidates[0];
+                var clicked = false;
+                if ($clickFlag && best.btn) {
+                  best.btn.scrollIntoView({ block: 'center' });
+                  best.btn.click();
+                  clicked = true;
+                }
+                return JSON.stringify({
+                  found: true,
+                  state: best.state,
+                  clicked: clicked,
+                  url: location.href
+                });
+              } catch (e) {
+                return JSON.stringify({ found: false, error: String(e) });
+              }
+            })();
+        """.trimIndent()
+    }
+
+    suspend fun learnAndToggleSaveViaDom(
+        context: Context,
+        session: InstagramSession,
+        numericId: String,
+        ownerId: String,
+        shortcode: String,
+        shouldSave: Boolean
+    ): SaveLearnResult = bridgeMutex.withLock {
+        val cleanCode = shortcode.trim()
+        if (cleanCode.isBlank()) {
+            return@withLock SaveLearnResult(diagnostic = "DOM:no_shortcode")
+        }
+        val wv = ensureWebView(context, session)
+            ?: return@withLock SaveLearnResult(diagnostic = "DOM:webview_unavailable")
+
+        activeLearnMediaId = if (ownerId.isNotBlank()) "${numericId}_${ownerId}" else numericId
+        activeLearnOwnerId = ownerId
+        activeLearnTargetSave = shouldSave
+        try {
+            val postUrl = "$BASE_URL/p/$cleanCode/"
+            val navStartedAt = System.currentTimeMillis()
+            currentPageFinishedAtMs = 0L
+            withContext(Dispatchers.Main) {
+                currentPageKind = "save_post:$cleanCode"
+                wv.evaluateJavascript(SPY_INSTALL_JS, null)
+                wv.loadUrl(postUrl)
+            }
+
+            val loadDeadline = navStartedAt + 9_000L
+            var probeObj: JSONObject? = null
+            var injectedAgain = false
+            while (System.currentTimeMillis() < loadDeadline) {
+                delay(350L)
+                val curUrl = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
+                if (curUrl.contains("/accounts/login", ignoreCase = true)) {
+                    return@withLock SaveLearnResult(authRequired = true, diagnostic = "DOM:login_redirect")
+                }
+                if (curUrl.contains("/challenge", ignoreCase = true) || curUrl.contains("/checkpoint", ignoreCase = true)) {
+                    return@withLock SaveLearnResult(challengeUrl = curUrl, diagnostic = "DOM:challenge_redirect")
+                }
+                if (!injectedAgain && System.currentTimeMillis() - navStartedAt > 1_000L) {
+                    injectedAgain = true
+                    withContext(Dispatchers.Main) { wv.evaluateJavascript(SPY_INSTALL_JS, null) }
+                }
+                val candidate = evalJsJson(wv, bookmarkProbeScript(doClick = false))
+                if (candidate?.optBoolean("found", false) == true) {
+                    probeObj = candidate
+                    break
+                }
+            }
+
+            if (probeObj == null) {
+                return@withLock SaveLearnResult(diagnostic = "DOM:button_not_found")
+            }
+
+            val initialState = probeObj.optString("state", "unknown")
+            val desiredState = if (shouldSave) "saved" else "unsaved"
+            if (initialState == desiredState) {
+                return@withLock SaveLearnResult(
+                    succeeded = true,
+                    alreadyInDesiredState = true,
+                    diagnostic = "DOM:already_$desiredState"
+                )
+            }
+
+            // Re-ensure spy is installed right before clicking so we capture the real outgoing request
+            withContext(Dispatchers.Main) { wv.evaluateJavascript(SPY_INSTALL_JS, null) }
+            val beforeClickSeq = captureSeq.get()
+            val clickObj = evalJsJson(wv, bookmarkProbeScript(doClick = true))
+            if (clickObj?.optBoolean("clicked", false) != true) {
+                return@withLock SaveLearnResult(diagnostic = "DOM:click_failed")
+            }
+
+            val waitDeadline = System.currentTimeMillis() + 5_000L
+            var capturedSave: CapturedPayload? = null
+            while (System.currentTimeMillis() < waitDeadline) {
+                val remaining = (waitDeadline - System.currentTimeMillis()).coerceAtMost(300L)
+                if (remaining > 0L) waitForCaptureSignal(remaining)
+                val newer = snapshotPayloadsSince(beforeClickSeq)
+                capturedSave = newer.lastOrNull { payload ->
+                    classifySavePayload(payload.url, payload.requestBody, payload.friendlyName) == shouldSave
+                } ?: newer.lastOrNull { payload ->
+                    classifySavePayload(payload.url, payload.requestBody, payload.friendlyName) != null
+                }
+                if (capturedSave != null) break
+            }
+
+            val afterProbe = evalJsJson(wv, bookmarkProbeScript(doClick = false))
+            val afterState = afterProbe?.optString("state", "unknown").orEmpty()
+
+            if (capturedSave != null) {
+                val st = capturedSave.status
+                val snippet = capturedSave.body.replace(Regex("\\s+"), " ").take(80)
+                if (st == 429) {
+                    return@withLock SaveLearnResult(
+                        rateLimited = true,
+                        capturedStatus = st,
+                        capturedUrl = capturedSave.url,
+                        capturedBodySnippet = snippet,
+                        diagnostic = "DOM:429"
+                    )
+                }
+                if (st == 401 || st == 403 || capturedSave.body.contains("login_required", ignoreCase = true)) {
+                    return@withLock SaveLearnResult(
+                        authRequired = true,
+                        capturedStatus = st,
+                        capturedUrl = capturedSave.url,
+                        capturedBodySnippet = snippet,
+                        diagnostic = "DOM:$st"
+                    )
+                }
+                if (capturedSave.body.contains("challenge_required", ignoreCase = true) ||
+                    capturedSave.body.contains("checkpoint_required", ignoreCase = true)
+                ) {
+                    return@withLock SaveLearnResult(
+                        challengeUrl = "$BASE_URL/challenge/",
+                        capturedStatus = st,
+                        capturedUrl = capturedSave.url,
+                        capturedBodySnippet = snippet,
+                        diagnostic = "DOM:challenge"
+                    )
+                }
+                val accepted = isSaveResponseJsonAcceptable(st, capturedSave.body) ||
+                    (st in 200..299 && afterState == desiredState)
+                return@withLock SaveLearnResult(
+                    succeeded = accepted,
+                    capturedStatus = st,
+                    capturedUrl = capturedSave.url,
+                    capturedBodySnippet = snippet,
+                    diagnostic = "DOM:$st${if (afterState == desiredState) "(ok)" else ""}"
+                )
+            }
+
+            if (afterState == desiredState) {
+                return@withLock SaveLearnResult(
+                    succeeded = true,
+                    diagnostic = "DOM:flipped_no_capture"
+                )
+            }
+            SaveLearnResult(diagnostic = "DOM:no_capture_state_$afterState")
+        } finally {
+            activeLearnMediaId = ""
+            activeLearnOwnerId = ""
+            activeLearnTargetSave = null
+            scheduleIdleDestroy()
+        }
     }
 }

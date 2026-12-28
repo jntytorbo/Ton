@@ -158,6 +158,7 @@ object InstagramClient {
             routeHealthMap.clear()
             preferredSaveRouteUserId = ""
             preferredSaveRouteKey = ""
+            InstagramWebBridge.clearAllSaveTemplates()
         }
         cachedBridgeStories = null
         cachedBridgeStoriesUserId = ""
@@ -1996,17 +1997,51 @@ object InstagramClient {
             return true
         }
         val dataObj = json.optJSONObject("data")
-        if (dataObj != null && (dataObj.has("save_media") || dataObj.has("unsave_media") || dataObj.has("xdt_save_media"))) {
-            return true
+        if (dataObj != null) {
+            val keys = dataObj.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val k = rawKey.lowercase(Locale.US)
+                if (k.contains("save_media") || k.contains("unsave_media") ||
+                    k.contains("xdt_save") || k.contains("xdt_unsave") ||
+                    k.contains("web__save") || k.contains("bookmark")
+                ) {
+                    if (!dataObj.isNull(rawKey)) return true
+                }
+            }
         }
         return false
+    }
+
+    private fun compactSaveErrorTag(res: InstagramApiResult<JSONObject>?): String {
+        if (res == null) return "no_bridge"
+        return when (res) {
+            is InstagramApiResult.AuthRequired -> "401/403"
+            is InstagramApiResult.ChallengeRequired -> "challenge"
+            is InstagramApiResult.RateLimited -> "429"
+            is InstagramApiResult.Error -> {
+                val m = res.message.trim()
+                val httpMatch = Regex("""HTTP\s+(\d{3})""", RegexOption.IGNORE_CASE).find(m)
+                when {
+                    m.contains("Content not found", ignoreCase = true) -> "404"
+                    httpMatch != null -> httpMatch.groupValues[1]
+                    m.contains("timeout", ignoreCase = true) -> "timeout"
+                    else -> m.take(28)
+                }
+            }
+            is InstagramApiResult.Success -> {
+                val msg = res.data.optString("message").ifBlank { res.data.optString("status") }
+                if (msg.isNotBlank()) "200:${msg.take(22)}" else "200:unexpected"
+            }
+        }
     }
 
     suspend fun toggleSavePost(
         session: InstagramSession,
         mediaId: String,
         shouldSave: Boolean,
-        shortcode: String = ""
+        shortcode: String = "",
+        ownerId: String = ""
     ): InstagramApiResult<Boolean> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val rawNumeric = mediaId.substringBefore('_').trim()
@@ -2016,101 +2051,214 @@ object InstagramClient {
             else -> ""
         }
         if (numericId.isBlank()) return InstagramApiResult.Error("Invalid post ID.")
+        val resolvedOwnerId = ownerId.trim().takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            ?: mediaId.substringAfter('_', "").trim().takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            .orEmpty()
 
         val activeSession = ensureWebSessionReady(session)
+        val appCtx = InstagramSessionStore.getAppContext()
         val action = if (shouldSave) "save" else "unsave"
         val cleanCode = shortcode.trim()
         val referer = if (cleanCode.isNotBlank()) "$BASE_URL/p/$cleanCode/" else "$BASE_URL/"
         val formBodyStr = "module_name=feed_timeline"
-        val requestBody = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val formRequestBody = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
-        data class SaveAttempt(
-            val key: String,
-            val url: String,
-            val useBridge: Boolean,
-            val formBody: String?
-        )
-
-        val defaultOrder = listOf(
-            SaveAttempt("WEB_API_OKHTTP", "$BASE_URL/api/v1/web/save/$numericId/$action/", false, formBodyStr),
-            SaveAttempt("WEB_API_BRIDGE", "$BASE_URL/api/v1/web/save/$numericId/$action/", true, formBodyStr),
-            SaveAttempt("LEGACY_WEB_BRIDGE", "$BASE_URL/web/save/$numericId/$action/", true, ""),
-            SaveAttempt("MEDIA_OKHTTP", "$BASE_URL/api/v1/media/$numericId/$action/", false, formBodyStr),
-            SaveAttempt("MEDIA_BRIDGE", "$BASE_URL/api/v1/media/$numericId/$action/", true, formBodyStr)
-        )
-
-        val preferred = if (preferredSaveRouteUserId == activeSession.dsUserId) preferredSaveRouteKey else ""
-        val attempts = if (preferred.isNotBlank()) {
-            val top = defaultOrder.filter { it.key == preferred }
-            val rest = defaultOrder.filter { it.key != preferred }
-            top + rest
-        } else {
-            defaultOrder
-        }
-
-        var lastError: InstagramApiResult.Error? = null
+        val diagnostics = mutableListOf<String>()
         var authIssueFromBridge: InstagramApiResult.AuthRequired? = null
         var challengeIssue: InstagramApiResult.ChallengeRequired? = null
-        var rateLimitIssue: InstagramApiResult.RateLimited? = null
 
-        for (attempt in attempts) {
-            val bodyToSend = if (attempt.formBody.isNullOrEmpty()) emptyFormBody else requestBody
-            val res: InstagramApiResult<JSONObject>? = if (attempt.useBridge) {
-                bridgePostJson(
-                    url = attempt.url,
+        // 1) Fast replay of the exact live request template previously captured from Instagram Web
+        if (appCtx != null) {
+            val tpl = InstagramWebBridge.getCachedSaveTemplate(appCtx, activeSession.dsUserId, shouldSave)
+            if (tpl != null) {
+                val replay = InstagramWebBridge.buildSaveReplayRequest(tpl, numericId, resolvedOwnerId, activeSession)
+                val res = bridgePostJson(
+                    url = replay.url,
                     session = activeSession,
-                    formBody = attempt.formBody,
+                    formBody = replay.formBody,
+                    extraHeaders = replay.extraHeaders,
                     referer = referer
                 )
-            } else {
-                executeJsonPost(
-                    url = attempt.url,
+                when (res) {
+                    is InstagramApiResult.Success -> {
+                        if (isSaveResponseSuccess(res.data)) {
+                            preferredSaveRouteUserId = activeSession.dsUserId
+                            preferredSaveRouteKey = "LEARNED_${tpl.kind}"
+                            return InstagramApiResult.Success(shouldSave)
+                        }
+                        diagnostics.add("TPL:${compactSaveErrorTag(res)}")
+                        InstagramWebBridge.invalidateSaveTemplate(appCtx, activeSession.dsUserId, shouldSave)
+                    }
+                    is InstagramApiResult.RateLimited -> {
+                        triggerRateLimitBackoff()
+                        return res
+                    }
+                    is InstagramApiResult.ChallengeRequired -> return res
+                    is InstagramApiResult.AuthRequired -> {
+                        authIssueFromBridge = res
+                        diagnostics.add("TPL:401/403")
+                    }
+                    is InstagramApiResult.Error -> {
+                        val tag = compactSaveErrorTag(res)
+                        diagnostics.add("TPL:$tag")
+                        if (tag != "timeout") {
+                            InstagramWebBridge.invalidateSaveTemplate(appCtx, activeSession.dsUserId, shouldSave)
+                        }
+                    }
+                    null -> diagnostics.add("TPL:no_bridge")
+                }
+            }
+        }
+
+        // 2) Fast direct REST attempt on /api/v1/web/save/{pk}/{action}/ with empty body (matches web clients)
+        val webSaveUrl = "$BASE_URL/api/v1/web/save/$numericId/$action/"
+        val emptyBridgeRes = bridgePostJson(
+            url = webSaveUrl,
+            session = activeSession,
+            formBody = "",
+            referer = referer
+        )
+        var emptyBridgeTag = compactSaveErrorTag(emptyBridgeRes)
+        when (emptyBridgeRes) {
+            is InstagramApiResult.Success -> {
+                if (isSaveResponseSuccess(emptyBridgeRes.data)) {
+                    preferredSaveRouteUserId = activeSession.dsUserId
+                    preferredSaveRouteKey = "WEB_EMPTY_BRIDGE"
+                    return InstagramApiResult.Success(shouldSave)
+                }
+                diagnostics.add("WEB_EMPTY:$emptyBridgeTag")
+            }
+            is InstagramApiResult.RateLimited -> {
+                triggerRateLimitBackoff()
+                return emptyBridgeRes
+            }
+            is InstagramApiResult.ChallengeRequired -> return emptyBridgeRes
+            is InstagramApiResult.AuthRequired -> {
+                authIssueFromBridge = emptyBridgeRes
+                diagnostics.add("WEB_EMPTY:401/403")
+            }
+            is InstagramApiResult.Error -> {
+                diagnostics.add("WEB_EMPTY:$emptyBridgeTag")
+            }
+            null -> {
+                val okRes = executeJsonPost(
+                    url = webSaveUrl,
                     session = activeSession,
                     referer = referer,
-                    body = bodyToSend,
+                    body = emptyFormBody,
                     highPriority = true
                 )
+                emptyBridgeTag = compactSaveErrorTag(okRes)
+                when (okRes) {
+                    is InstagramApiResult.Success -> {
+                        if (isSaveResponseSuccess(okRes.data)) {
+                            preferredSaveRouteUserId = activeSession.dsUserId
+                            preferredSaveRouteKey = "WEB_EMPTY_OKHTTP"
+                            return InstagramApiResult.Success(shouldSave)
+                        }
+                        diagnostics.add("WEB_EMPTY_OK:$emptyBridgeTag")
+                    }
+                    is InstagramApiResult.RateLimited -> {
+                        triggerRateLimitBackoff()
+                        return okRes
+                    }
+                    is InstagramApiResult.ChallengeRequired -> challengeIssue = okRes
+                    is InstagramApiResult.AuthRequired -> diagnostics.add("WEB_EMPTY_OK:401/403")
+                    is InstagramApiResult.Error -> diagnostics.add("WEB_EMPTY_OK:$emptyBridgeTag")
+                }
             }
-            when (res) {
+        }
+
+        // 3) Retry with module_name form body only when empty-body did not return a hard 404
+        if (emptyBridgeTag != "404" && emptyBridgeRes != null) {
+            val formRes = bridgePostJson(
+                url = webSaveUrl,
+                session = activeSession,
+                formBody = formBodyStr,
+                referer = referer
+            )
+            when (formRes) {
                 is InstagramApiResult.Success -> {
-                    if (isSaveResponseSuccess(res.data)) {
+                    if (isSaveResponseSuccess(formRes.data)) {
                         preferredSaveRouteUserId = activeSession.dsUserId
-                        preferredSaveRouteKey = attempt.key
+                        preferredSaveRouteKey = "WEB_FORM_BRIDGE"
                         return InstagramApiResult.Success(shouldSave)
                     }
-                    lastError = InstagramApiResult.Error(
-                        res.data.optString("message").ifBlank { "Could not update bookmark on Instagram." }
-                    )
-                }
-                is InstagramApiResult.ChallengeRequired -> {
-                    challengeIssue = res
-                    if (attempt.useBridge) return res
+                    diagnostics.add("WEB_FORM:${compactSaveErrorTag(formRes)}")
                 }
                 is InstagramApiResult.RateLimited -> {
                     triggerRateLimitBackoff()
-                    rateLimitIssue = res
-                    return res
+                    return formRes
                 }
+                is InstagramApiResult.ChallengeRequired -> return formRes
                 is InstagramApiResult.AuthRequired -> {
-                    // OkHttp POSTs frequently receive HTTP 403 due to stale/edge CSRF mismatches;
-                    // always allow the live Same-Origin Chromium WebView fetch to run before giving up!
-                    if (attempt.useBridge) {
-                        authIssueFromBridge = res
-                    } else {
-                        lastError = InstagramApiResult.Error(res.message)
-                    }
+                    authIssueFromBridge = formRes
+                    diagnostics.add("WEB_FORM:401/403")
                 }
-                is InstagramApiResult.Error -> {
-                    lastError = res
-                }
+                is InstagramApiResult.Error -> diagnostics.add("WEB_FORM:${compactSaveErrorTag(formRes)}")
                 null -> Unit
+            }
+        } else if (emptyBridgeRes == null && emptyBridgeTag != "404") {
+            val okFormRes = executeJsonPost(
+                url = webSaveUrl,
+                session = activeSession,
+                referer = referer,
+                body = formRequestBody,
+                highPriority = true
+            )
+            when (okFormRes) {
+                is InstagramApiResult.Success -> {
+                    if (isSaveResponseSuccess(okFormRes.data)) {
+                        preferredSaveRouteUserId = activeSession.dsUserId
+                        preferredSaveRouteKey = "WEB_FORM_OKHTTP"
+                        return InstagramApiResult.Success(shouldSave)
+                    }
+                    diagnostics.add("WEB_FORM_OK:${compactSaveErrorTag(okFormRes)}")
+                }
+                is InstagramApiResult.RateLimited -> {
+                    triggerRateLimitBackoff()
+                    return okFormRes
+                }
+                is InstagramApiResult.ChallengeRequired -> challengeIssue = okFormRes
+                is InstagramApiResult.AuthRequired -> diagnostics.add("WEB_FORM_OK:401/403")
+                is InstagramApiResult.Error -> diagnostics.add("WEB_FORM_OK:${compactSaveErrorTag(okFormRes)}")
             }
         }
 
+        // 4) Self-healing fallback: open post in hidden WebView, click real Save button, and cache its live request template
+        if (appCtx != null && cleanCode.isNotBlank()) {
+            val domRes = InstagramWebBridge.learnAndToggleSaveViaDom(
+                context = appCtx,
+                session = activeSession,
+                numericId = numericId,
+                ownerId = resolvedOwnerId,
+                shortcode = cleanCode,
+                shouldSave = shouldSave
+            )
+            if (domRes.succeeded) {
+                preferredSaveRouteUserId = activeSession.dsUserId
+                preferredSaveRouteKey = "DOM_LEARN"
+                return InstagramApiResult.Success(shouldSave)
+            }
+            if (domRes.rateLimited) {
+                triggerRateLimitBackoff()
+                return InstagramApiResult.RateLimited()
+            }
+            if (domRes.challengeUrl.isNotBlank()) {
+                return InstagramApiResult.ChallengeRequired(challengeUrl = domRes.challengeUrl)
+            }
+            if (domRes.authRequired) {
+                return InstagramApiResult.AuthRequired()
+            }
+            diagnostics.add(domRes.diagnostic.ifBlank { "DOM:failed" })
+        }
+
         if (challengeIssue != null) return challengeIssue
-        if (rateLimitIssue != null) return rateLimitIssue
-        if (authIssueFromBridge != null) return authIssueFromBridge
-        return lastError ?: InstagramApiResult.Error("Could not update bookmark on Instagram.")
+        if (authIssueFromBridge != null && diagnostics.none { it.startsWith("DOM:") }) {
+            return authIssueFromBridge
+        }
+        val summary = diagnostics.joinToString(", ").ifBlank { "unknown" }
+        return InstagramApiResult.Error("Save failed ($summary)")
     }
 
     enum class ProfileInputValidation { VALID, EMPTY, MEDIA_URL, INVALID_CHARS }
