@@ -463,6 +463,15 @@ internal object InstagramWebBridge {
                 headers = parsedHeaders
             )
 
+            captureSaveTemplateIfMatch(
+                url = url,
+                status = status,
+                body = body,
+                reqBody = reqBody,
+                friendlyName = friendlyName,
+                headers = parsedHeaders
+            )
+
             val myEpoch = captureEpoch.get()
             // Parse JSON once on a background thread and signal waiting coroutines immediately
             bridgeParseScope.launch {
@@ -1582,18 +1591,43 @@ internal object InstagramWebBridge {
         method: String = "GET",
         formBody: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
-        referer: String = ""
+        referer: String = "",
+        fastOriginOnly: Boolean = false
     ): SameOriginFetchResult = bridgeMutex.withLock {
         val wv = ensureWebView(context, session) ?: return@withLock SameOriginFetchResult(0, url, "", "WebView unavailable")
         val curUrl = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
         if (!curUrl.contains("instagram.com", ignoreCase = true)) {
-            navigateAndWait(
-                wv = wv,
-                url = "$BASE_URL/",
-                pageKind = "home",
-                timeoutMs = 6_500L,
-                isSatisfied = { snapshotPayloadCount() > 0 }
-            )
+            if (fastOriginOnly) {
+                val navStart = System.currentTimeMillis()
+                currentPageFinishedAtMs = 0L
+                withContext(Dispatchers.Main) {
+                    currentPageKind = "home"
+                    wv.evaluateJavascript(SPY_INSTALL_JS, null)
+                    wv.loadUrl("$BASE_URL/")
+                }
+                val deadline = navStart + 2_800L
+                while (System.currentTimeMillis() < deadline) {
+                    delay(80L)
+                    val loadedUrl = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
+                    if (loadedUrl.contains("instagram.com", ignoreCase = true) && currentPageFinishedAtMs > 0L) {
+                        break
+                    }
+                    if (loadedUrl.contains("/accounts/login", ignoreCase = true) ||
+                        loadedUrl.contains("/challenge", ignoreCase = true) ||
+                        loadedUrl.contains("/checkpoint", ignoreCase = true)
+                    ) {
+                        break
+                    }
+                }
+            } else {
+                navigateAndWait(
+                    wv = wv,
+                    url = "$BASE_URL/",
+                    pageKind = "home",
+                    timeoutMs = 6_500L,
+                    isSatisfied = { snapshotPayloadCount() > 0 }
+                )
+            }
         }
         val result = executeSameOriginFetchInternal(wv, url, method, formBody, extraHeaders, referer)
         scheduleIdleDestroy()
@@ -1857,9 +1891,38 @@ internal object InstagramWebBridge {
         }
     }
 
+    @Volatile
+    private var preferredSaveMode: String = ""
+
+    fun getPreferredSaveMode(context: Context, dsUserId: String): String {
+        if (dsUserId.isBlank()) return ""
+        hydrateSaveTemplatesFromDiskIfNeeded(context, dsUserId)
+        if (preferredSaveMode.isNotBlank() && saveTplUserId == dsUserId) return preferredSaveMode
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(SAVE_TPL_PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getString("user_id", "") == dsUserId) {
+                prefs.getString("save_mode", "").orEmpty().also { preferredSaveMode = it }
+            } else ""
+        }.getOrDefault("")
+    }
+
+    fun rememberPreferredSaveMode(context: Context, dsUserId: String, mode: String) {
+        if (dsUserId.isBlank() || mode.isBlank()) return
+        preferredSaveMode = mode
+        saveTplUserId = dsUserId
+        runCatching {
+            context.applicationContext.getSharedPreferences(SAVE_TPL_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("user_id", dsUserId)
+                .putString("save_mode", mode)
+                .apply()
+        }
+    }
+
     fun clearAllSaveTemplates(context: Context? = InstagramSessionStore.getAppContext()) {
         saveActionTemplate = null
         unsaveActionTemplate = null
+        preferredSaveMode = ""
         saveTplUserId = ""
         saveTplLoadedFromDisk = false
         if (context != null) {
@@ -2242,11 +2305,11 @@ internal object InstagramWebBridge {
                 wv.loadUrl(postUrl)
             }
 
-            val loadDeadline = navStartedAt + 9_000L
+            val loadDeadline = navStartedAt + 8_500L
             var probeObj: JSONObject? = null
             var injectedAgain = false
             while (System.currentTimeMillis() < loadDeadline) {
-                delay(350L)
+                delay(120L)
                 val curUrl = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
                 if (curUrl.contains("/accounts/login", ignoreCase = true)) {
                     return@withLock SaveLearnResult(authRequired = true, diagnostic = "DOM:login_redirect")
@@ -2254,7 +2317,7 @@ internal object InstagramWebBridge {
                 if (curUrl.contains("/challenge", ignoreCase = true) || curUrl.contains("/checkpoint", ignoreCase = true)) {
                     return@withLock SaveLearnResult(challengeUrl = curUrl, diagnostic = "DOM:challenge_redirect")
                 }
-                if (!injectedAgain && System.currentTimeMillis() - navStartedAt > 1_000L) {
+                if (!injectedAgain && System.currentTimeMillis() - navStartedAt > 300L) {
                     injectedAgain = true
                     withContext(Dispatchers.Main) { wv.evaluateJavascript(SPY_INSTALL_JS, null) }
                 }
@@ -2287,10 +2350,10 @@ internal object InstagramWebBridge {
                 return@withLock SaveLearnResult(diagnostic = "DOM:click_failed")
             }
 
-            val waitDeadline = System.currentTimeMillis() + 5_000L
+            val waitDeadline = System.currentTimeMillis() + 4_500L
             var capturedSave: CapturedPayload? = null
             while (System.currentTimeMillis() < waitDeadline) {
-                val remaining = (waitDeadline - System.currentTimeMillis()).coerceAtMost(300L)
+                val remaining = (waitDeadline - System.currentTimeMillis()).coerceAtMost(100L)
                 if (remaining > 0L) waitForCaptureSignal(remaining)
                 val newer = snapshotPayloadsSince(beforeClickSeq)
                 capturedSave = newer.lastOrNull { payload ->
@@ -2300,9 +2363,6 @@ internal object InstagramWebBridge {
                 }
                 if (capturedSave != null) break
             }
-
-            val afterProbe = evalJsJson(wv, bookmarkProbeScript(doClick = false))
-            val afterState = afterProbe?.optString("state", "unknown").orEmpty()
 
             if (capturedSave != null) {
                 val st = capturedSave.status
@@ -2336,8 +2396,19 @@ internal object InstagramWebBridge {
                         diagnostic = "DOM:challenge"
                     )
                 }
-                val accepted = isSaveResponseJsonAcceptable(st, capturedSave.body) ||
-                    (st in 200..299 && afterState == desiredState)
+                val jsonAccepted = isSaveResponseJsonAcceptable(st, capturedSave.body)
+                if (jsonAccepted) {
+                    return@withLock SaveLearnResult(
+                        succeeded = true,
+                        capturedStatus = st,
+                        capturedUrl = capturedSave.url,
+                        capturedBodySnippet = snippet,
+                        diagnostic = "DOM:$st(ok)"
+                    )
+                }
+                val afterProbe = evalJsJson(wv, bookmarkProbeScript(doClick = false))
+                val afterState = afterProbe?.optString("state", "unknown").orEmpty()
+                val accepted = st in 200..299 && afterState == desiredState
                 return@withLock SaveLearnResult(
                     succeeded = accepted,
                     capturedStatus = st,
@@ -2346,6 +2417,9 @@ internal object InstagramWebBridge {
                     diagnostic = "DOM:$st${if (afterState == desiredState) "(ok)" else ""}"
                 )
             }
+
+            val afterProbe = evalJsJson(wv, bookmarkProbeScript(doClick = false))
+            val afterState = afterProbe?.optString("state", "unknown").orEmpty()
 
             if (afterState == desiredState) {
                 return@withLock SaveLearnResult(
