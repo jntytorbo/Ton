@@ -1,6 +1,16 @@
 package com.example.network
 
 /**
+ * Supported Instagram Web feed variants.
+ * FOLLOWING and FAVORITES map directly to Instagram Web's native `?variant=` chronological feeds.
+ */
+enum class InstagramFeedVariant(val queryParam: String?, val feedViewType: String) {
+    HOME(queryParam = null, feedViewType = "home_feed"),
+    FOLLOWING(queryParam = "following", feedViewType = "following"),
+    FAVORITES(queryParam = "favorites", feedViewType = "favorites")
+}
+
+/**
  * Immutable data models for the WebView-session Instagram client.
  */
 data class InstagramSession(

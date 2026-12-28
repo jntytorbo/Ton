@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.network.InstagramApiResult
 import com.example.network.InstagramClient
+import com.example.network.InstagramFeedVariant
 import com.example.network.InstagramPost
 import com.example.network.InstagramSession
 import com.example.network.InstagramSessionStore
@@ -40,6 +41,7 @@ data class InstagramUiIssue(
 
 data class InstagramHubUiState(
     val session: InstagramSession = InstagramSession(),
+    val feedVariant: InstagramFeedVariant = InstagramFeedVariant.HOME,
     val feedPosts: List<InstagramPost> = emptyList(),
     val feedNextMaxId: String? = null,
     val feedMoreAvailable: Boolean = false,
@@ -117,6 +119,15 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
     private val profileLoadGenerations = mutableMapOf<String, Long>()
     private val profileOrder = ArrayDeque<String>()
 
+    private data class CachedVariantFeed(
+        val posts: List<InstagramPost> = emptyList(),
+        val nextMaxId: String? = null,
+        val moreAvailable: Boolean = false,
+        val hasLoadedOnce: Boolean = false
+    )
+
+    private val variantFeedCache = mutableMapOf<InstagramFeedVariant, CachedVariantFeed>()
+
     @Volatile
     private var snapshotHydratedForUserId: String = ""
     @Volatile
@@ -182,14 +193,24 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             delay(500L)
             val latest = _hubState.value
             if (!latest.session.isLoggedIn || latest.session.dsUserId != dsUserId) return@launch
+            val homeSnap = if (latest.feedVariant == InstagramFeedVariant.HOME) {
+                Triple(latest.feedPosts, latest.feedNextMaxId, latest.feedMoreAvailable)
+            } else {
+                val cachedHome = variantFeedCache[InstagramFeedVariant.HOME]
+                Triple(
+                    cachedHome?.posts.orEmpty(),
+                    cachedHome?.nextMaxId,
+                    cachedHome?.moreAvailable == true
+                )
+            }
             InstagramSnapshotCache.save(
                 appContext,
                 InstagramSnapshotCache.SnapshotData(
                     dsUserId = dsUserId,
                     savedAtMs = System.currentTimeMillis(),
-                    feedPosts = latest.feedPosts,
-                    feedNextMaxId = latest.feedNextMaxId,
-                    feedMoreAvailable = latest.feedMoreAvailable,
+                    feedPosts = homeSnap.first,
+                    feedNextMaxId = homeSnap.second,
+                    feedMoreAvailable = homeSnap.third,
                     storyReels = latest.storyReels,
                     savedPosts = latest.savedPosts,
                     savedNextMaxId = latest.savedNextMaxId,
@@ -222,6 +243,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             failedMediaUpgradeCooldownMs.clear()
             upgradedStoryIds.clear()
             failedStoryUpgradeCooldownMs.clear()
+            variantFeedCache.clear()
             _hubState.update {
                 it.copy(
                     feedPosts = emptyList(),
@@ -302,6 +324,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             snapshotHydratedForUserId = ""
             feedCachedAtMs = 0L
             savedCachedAtMs = 0L
+            variantFeedCache.clear()
             _hubState.value = InstagramHubUiState(session = session)
         } else {
             _hubState.update {
@@ -332,6 +355,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         snapshotHydratedForUserId = ""
         feedCachedAtMs = 0L
         savedCachedAtMs = 0L
+        variantFeedCache.clear()
         synchronized(profileCachedAtMs) { profileCachedAtMs.clear() }
         InstagramSessionStore.clearSession(appContext)
         _hubState.value = InstagramHubUiState(session = InstagramSession())
@@ -357,7 +381,46 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         profileReelsJobs.clear()
     }
 
-    fun refreshFeedAndStories(force: Boolean = true) {
+    fun markPostSeen(postId: String) {
+        val state = _hubState.value
+        val dsUserId = state.session.dsUserId
+        if (!state.session.isLoggedIn || dsUserId.isBlank() || postId.isBlank()) return
+        InstagramClient.recordSeenFeedPosts(dsUserId, listOf(postId), state.feedVariant)
+    }
+
+    fun selectFeedVariant(variant: InstagramFeedVariant) {
+        val current = _hubState.value
+        if (current.feedVariant == variant) return
+
+        // Snapshot the departing variant's list and pagination state
+        variantFeedCache[current.feedVariant] = CachedVariantFeed(
+            posts = current.feedPosts,
+            nextMaxId = current.feedNextMaxId,
+            moreAvailable = current.feedMoreAvailable,
+            hasLoadedOnce = current.hasLoadedFeedOnce
+        )
+
+        feedLoadMoreJob?.cancel()
+        feedRefreshJob?.cancel()
+        val cachedTarget = variantFeedCache[variant]
+        _hubState.update {
+            it.copy(
+                feedVariant = variant,
+                feedPosts = cachedTarget?.posts.orEmpty(),
+                feedNextMaxId = cachedTarget?.nextMaxId,
+                feedMoreAvailable = cachedTarget?.moreAvailable == true,
+                hasLoadedFeedOnce = cachedTarget?.hasLoadedOnce == true,
+                isFeedLoading = false,
+                isFeedLoadingMore = false,
+                feedIssue = InstagramUiIssue()
+            )
+        }
+        if (current.session.isLoggedIn && (cachedTarget == null || !cachedTarget.hasLoadedOnce || cachedTarget.posts.isEmpty())) {
+            refreshFeedOnly(force = true, isPullToRefresh = false)
+        }
+    }
+
+    fun refreshFeedAndStories(force: Boolean = true, isPullToRefresh: Boolean = false) {
         val session = InstagramSessionStore.load(appContext)
         if (!session.isLoggedIn) {
             _hubState.update {
@@ -369,7 +432,20 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
+        val activeVariant = _hubState.value.feedVariant
         if (!force && _hubState.value.hasLoadedFeedOnce) return
+
+        if (activeVariant != InstagramFeedVariant.HOME) {
+            refreshFeedOnly(force = force, isPullToRefresh = isPullToRefresh)
+            return
+        }
+
+        if (isPullToRefresh) {
+            val currentlyVisibleIds = _hubState.value.feedPosts.map { it.id }
+            if (currentlyVisibleIds.isNotEmpty()) {
+                InstagramClient.recordSeenFeedPosts(session.dsUserId, currentlyVisibleIds, activeVariant)
+            }
+        }
 
         feedLoadMoreJob?.cancel()
         feedRefreshJob?.cancel()
@@ -447,7 +523,12 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
 
         // Truly independent Feed fetch: renders posts immediately even if Stories is still loading
         feedRefreshJob = viewModelScope.launch {
-            val feedRes = InstagramClient.fetchTimelineFeed(session, maxId = null)
+            val feedRes = InstagramClient.fetchTimelineFeed(
+                session = session,
+                maxId = null,
+                variant = activeVariant,
+                isPullToRefresh = isPullToRefresh
+            )
             if (gen != feedGeneration) return@launch
             val bridgedStories = InstagramClient.getCachedBridgeStories(session.dsUserId)
             when (feedRes) {
@@ -466,6 +547,12 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                                 feedIssue = InstagramUiIssue()
                             )
                         } else {
+                            variantFeedCache[activeVariant] = CachedVariantFeed(
+                                posts = incoming,
+                                nextMaxId = feedRes.data.nextMaxId,
+                                moreAvailable = feedRes.data.moreAvailable,
+                                hasLoadedOnce = true
+                            )
                             current.copy(
                                 feedPosts = incoming,
                                 feedNextMaxId = feedRes.data.nextMaxId,
@@ -484,6 +571,103 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                         } else base
                     }
                     scheduleSnapshotSave()
+                    if (keptExisting) {
+                        Toast.makeText(
+                            appContext,
+                            "Instagram returned no new posts right now.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                else -> {
+                    val issue = mapIssue(feedRes)
+                    _hubState.update {
+                        it.copy(
+                            isFeedLoading = false,
+                            hasLoadedFeedOnce = true,
+                            feedIssue = issue
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshFeedOnly(force: Boolean = true, isPullToRefresh: Boolean = false) {
+        val session = InstagramSessionStore.load(appContext)
+        if (!session.isLoggedIn) {
+            _hubState.update {
+                it.copy(
+                    feedIssue = InstagramUiIssue(InstagramIssueKind.AUTH_REQUIRED, "Sign in with Instagram Web to load your feed."),
+                    isFeedLoading = false
+                )
+            }
+            return
+        }
+        val activeVariant = _hubState.value.feedVariant
+        if (!force && _hubState.value.hasLoadedFeedOnce) return
+
+        if (isPullToRefresh) {
+            val currentlyVisibleIds = _hubState.value.feedPosts.map { it.id }
+            if (currentlyVisibleIds.isNotEmpty()) {
+                InstagramClient.recordSeenFeedPosts(session.dsUserId, currentlyVisibleIds, activeVariant)
+            }
+        }
+
+        feedLoadMoreJob?.cancel()
+        feedRefreshJob?.cancel()
+        val gen = ++feedGeneration
+
+        _hubState.update {
+            it.copy(
+                isFeedLoading = true,
+                isFeedLoadingMore = false,
+                feedIssue = InstagramUiIssue()
+            )
+        }
+
+        feedRefreshJob = viewModelScope.launch {
+            val feedRes = InstagramClient.fetchTimelineFeed(
+                session = session,
+                maxId = null,
+                variant = activeVariant,
+                isPullToRefresh = isPullToRefresh
+            )
+            if (gen != feedGeneration) return@launch
+            when (feedRes) {
+                is InstagramApiResult.Success -> {
+                    feedCachedAtMs = System.currentTimeMillis()
+                    InstagramClient.markCacheUpdated()
+                    val incoming = feedRes.data.items
+                    var keptExisting = false
+                    _hubState.update { current ->
+                        if (incoming.isEmpty() && current.feedPosts.isNotEmpty()) {
+                            keptExisting = true
+                            current.copy(
+                                isFeedLoading = false,
+                                hasLoadedFeedOnce = true,
+                                feedIssue = InstagramUiIssue()
+                            )
+                        } else {
+                            variantFeedCache[activeVariant] = CachedVariantFeed(
+                                posts = incoming,
+                                nextMaxId = feedRes.data.nextMaxId,
+                                moreAvailable = feedRes.data.moreAvailable,
+                                hasLoadedOnce = true
+                            )
+                            current.copy(
+                                feedPosts = incoming,
+                                feedNextMaxId = feedRes.data.nextMaxId,
+                                feedMoreAvailable = feedRes.data.moreAvailable,
+                                isFeedLoading = false,
+                                hasLoadedFeedOnce = true,
+                                feedIssue = InstagramUiIssue()
+                            )
+                        }
+                    }
+                    if (activeVariant == InstagramFeedVariant.HOME) {
+                        scheduleSnapshotSave()
+                    }
                     if (keptExisting) {
                         Toast.makeText(
                             appContext,
@@ -546,20 +730,36 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         val activeSession = InstagramSessionStore.load(appContext)
         if (!activeSession.isLoggedIn || state.isFeedLoading || state.isFeedLoadingMore || !state.feedMoreAvailable) return
         val maxId = state.feedNextMaxId?.takeIf { it.isNotBlank() } ?: return
+        val activeVariant = state.feedVariant
         val gen = feedGeneration
         feedLoadMoreJob?.cancel()
         val existingIds = state.feedPosts.mapTo(HashSet()) { it.id }
         feedLoadMoreJob = viewModelScope.launch {
             _hubState.update { it.copy(isFeedLoadingMore = true, feedIssue = InstagramUiIssue()) }
-            when (val res = InstagramClient.fetchTimelineFeed(activeSession, maxId = maxId, existingIds = existingIds)) {
+            when (
+                val res = InstagramClient.fetchTimelineFeed(
+                    session = activeSession,
+                    maxId = maxId,
+                    existingIds = existingIds,
+                    variant = activeVariant
+                )
+            ) {
                 is InstagramApiResult.Success -> {
                     if (gen != feedGeneration) return@launch
                     val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _hubState.update { current ->
+                        val merged = (current.feedPosts + res.data.items).distinctBy { it.id }
+                        val more = res.data.moreAvailable && returnedCursor != null
+                        variantFeedCache[activeVariant] = CachedVariantFeed(
+                            posts = merged,
+                            nextMaxId = returnedCursor,
+                            moreAvailable = more,
+                            hasLoadedOnce = true
+                        )
                         current.copy(
-                            feedPosts = (current.feedPosts + res.data.items).distinctBy { it.id },
+                            feedPosts = merged,
                             feedNextMaxId = returnedCursor,
-                            feedMoreAvailable = res.data.moreAvailable && returnedCursor != null,
+                            feedMoreAvailable = more,
                             isFeedLoadingMore = false,
                             feedIssue = InstagramUiIssue()
                         )

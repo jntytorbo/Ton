@@ -48,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.network.InstagramClient
+import com.example.network.InstagramFeedVariant
 import com.example.network.InstagramPost
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppMotion
@@ -394,7 +396,9 @@ fun InstagramScreen(
                             accent = accent,
                             blurCovers = appSettings.blurCovers,
                             allowInlineVideo = allowInlineVideo,
-                            onRefresh = { igViewModel.refreshFeedAndStories(force = true) },
+                            onSelectVariant = { igViewModel.selectFeedVariant(it) },
+                            onPostVisible = { igViewModel.markPostSeen(it) },
+                            onRefresh = { igViewModel.refreshFeedAndStories(force = true, isPullToRefresh = true) },
                             onRetryStories = { igViewModel.refreshStoriesOnly() },
                             onLoadMore = { igViewModel.loadMoreFeed() },
                             onOpenStory = { reel -> igViewModel.openStoryForUser(reel.user, reel) },
@@ -754,6 +758,8 @@ private fun InstagramFeedTabContent(
     accent: Color,
     blurCovers: Boolean,
     allowInlineVideo: Boolean,
+    onSelectVariant: (InstagramFeedVariant) -> Unit,
+    onPostVisible: (String) -> Unit,
     onRefresh: () -> Unit,
     onRetryStories: () -> Unit,
     onLoadMore: () -> Unit,
@@ -822,8 +828,51 @@ private fun InstagramFeedTabContent(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().testTag("instagram_feed_list")
         ) {
-            // Stories tray cleanly rendered without a GroupedCard underneath
-            val storiesSlotState = when {
+            item(key = "feed_variant_selector", contentType = "variant_selector") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = SettingsTokens.PageGutter, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InstagramFeedVariant.entries.forEach { variant ->
+                        val selected = state.feedVariant == variant
+                        val labelRes = when (variant) {
+                            InstagramFeedVariant.HOME -> R.string.instagram_feed_variant_home
+                            InstagramFeedVariant.FOLLOWING -> R.string.instagram_feed_variant_following
+                            InstagramFeedVariant.FAVORITES -> R.string.instagram_feed_variant_favorites
+                        }
+                        Surface(
+                            onClick = { onSelectVariant(variant) },
+                            shape = CircleShape,
+                            color = if (selected) accent else colors.cardContainer,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("instagram_feed_variant_${variant.name.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    color = if (selected) Color.White else colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Stories tray cleanly rendered on HOME without a GroupedCard underneath
+            val storiesSlotState = if (state.feedVariant != InstagramFeedVariant.HOME) {
+                0
+            } else when {
                 state.storyReels.isNotEmpty() -> 1
                 state.isStoriesLoading -> 2
                 !state.storiesError.isNullOrBlank() -> 3
@@ -968,10 +1017,15 @@ private fun InstagramFeedTabContent(
                                 InstagramFeedSkeleton(cardCount = 2)
                             }
                             2 -> {
+                                val emptyHint = when (state.feedVariant) {
+                                    InstagramFeedVariant.FOLLOWING -> stringResource(R.string.instagram_feed_following_empty_hint)
+                                    InstagramFeedVariant.FAVORITES -> stringResource(R.string.instagram_feed_favorites_empty_hint)
+                                    InstagramFeedVariant.HOME -> stringResource(R.string.instagram_feed_empty_hint)
+                                }
                                 Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 8.dp)) {
                                     InstagramNoticeCard(
-                                        title = "Feed is Empty",
-                                        subtitle = "Follow accounts on Instagram or pull down to refresh.",
+                                        title = stringResource(R.string.instagram_feed_empty_title),
+                                        subtitle = emptyHint,
                                         actionLabel = "Refresh",
                                         onAction = onRefresh,
                                         colors = colors,
@@ -991,6 +1045,9 @@ private fun InstagramFeedTabContent(
                     key = { it.id },
                     contentType = { "feed_post" }
                 ) { post ->
+                    LaunchedEffect(post.id) {
+                        onPostVisible(post.id)
+                    }
                     InstagramPostCard(
                         post = post,
                         userAgent = state.session.userAgent,

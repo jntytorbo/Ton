@@ -493,6 +493,11 @@
     <string name="instagram_feed_empty_title">No Feed Posts</string>
     <string name="instagram_feed_empty_hint">Follow accounts on Instagram or pull to refresh.</string>
     <string name="instagram_feed_sign_in_hint">Sign in with Instagram via the built-in browser to view your home Feed and Stories.</string>
+    <string name="instagram_feed_variant_home">For you</string>
+    <string name="instagram_feed_variant_following">Following</string>
+    <string name="instagram_feed_variant_favorites">Favorites</string>
+    <string name="instagram_feed_following_empty_hint">Chronological posts from accounts you follow will appear here.</string>
+    <string name="instagram_feed_favorites_empty_hint">Add accounts to your Favorites on Instagram to see their latest posts here.</string>
     <string name="instagram_post_tile_cd">Instagram post</string>
     <string name="instagram_reel_tile_cd">Instagram reel</string>
     <string name="instagram_video_tile_cd">Instagram video</string>

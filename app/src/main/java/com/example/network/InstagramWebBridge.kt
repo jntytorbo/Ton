@@ -149,14 +149,48 @@ internal object InstagramWebBridge {
         val headers: Map<String, String>
     )
 
+    data class LiveFeedTemplateSnapshot(
+        val url: String,
+        val friendlyName: String,
+        val formBody: String,
+        val headers: Map<String, String>
+    )
+
+    private val feedTimelineTemplates = ConcurrentHashMap<InstagramFeedVariant, CapturedGraphTemplate>()
+    private val feedPaginationTemplates = ConcurrentHashMap<InstagramFeedVariant, CapturedGraphTemplate>()
     @Volatile
-    private var feedTimelineTemplate: CapturedGraphTemplate? = null
-    @Volatile
-    private var feedPaginationTemplate: CapturedGraphTemplate? = null
+    private var currentFeedVariant: InstagramFeedVariant = InstagramFeedVariant.HOME
     @Volatile
     private var profilePostsTemplate: CapturedGraphTemplate? = null
     @Volatile
     private var profileReelsTemplate: CapturedGraphTemplate? = null
+
+    internal fun getLiveFeedTemplate(
+        variant: InstagramFeedVariant,
+        isPagination: Boolean
+    ): LiveFeedTemplateSnapshot? {
+        val tpl = if (isPagination) {
+            feedPaginationTemplates[variant] ?: feedTimelineTemplates[variant]
+        } else {
+            feedTimelineTemplates[variant]
+        } ?: return null
+        return LiveFeedTemplateSnapshot(
+            url = tpl.url,
+            friendlyName = tpl.friendlyName,
+            formBody = tpl.formBody,
+            headers = tpl.headers
+        )
+    }
+
+    private fun feedUrlForVariant(variant: InstagramFeedVariant): String {
+        val qp = variant.queryParam ?: return "$BASE_URL/"
+        return "$BASE_URL/?variant=$qp"
+    }
+
+    private fun feedPageKindForVariant(variant: InstagramFeedVariant): String {
+        val qp = variant.queryParam ?: return "home"
+        return "home:$qp"
+    }
 
     private const val SAVE_TPL_PREFS_NAME = "ig_save_tpl_cache_v1"
     private const val SAVE_TPL_TTL_MS = 7L * 24L * 60L * 60L * 1000L
@@ -441,12 +475,16 @@ internal object InstagramWebBridge {
                     headers = parsedHeaders
                 )
                 when {
-                    lowerFn.contains("feedtimelinepagination") -> feedPaginationTemplate = tpl
+                    lowerFn.contains("feedtimelinepagination") -> {
+                        val v = detectFeedVariant(url, reqBody)
+                        feedPaginationTemplates[v] = tpl
+                    }
                     lowerFn.contains("feedtimeline") || bodyHasTimeline -> {
+                        val v = detectFeedVariant(url, reqBody)
                         if (hasNonNullAfterCursor(reqBody)) {
-                            feedPaginationTemplate = tpl
+                            feedPaginationTemplates[v] = tpl
                         } else {
-                            feedTimelineTemplate = tpl
+                            feedTimelineTemplates[v] = tpl
                         }
                     }
                     bodyHasProfilePosts -> profilePostsTemplate = tpl
@@ -510,6 +548,22 @@ internal object InstagramWebBridge {
         }
     }
 
+    private fun detectFeedVariant(url: String, formBody: String): InstagramFeedVariant {
+        val lowerUrl = url.lowercase(Locale.US)
+        if (lowerUrl.contains("variant=favorites")) return InstagramFeedVariant.FAVORITES
+        if (lowerUrl.contains("variant=following")) return InstagramFeedVariant.FOLLOWING
+        val decodedBody = runCatching { java.net.URLDecoder.decode(formBody, "UTF-8") }
+            .getOrDefault(formBody)
+            .lowercase(Locale.US)
+        return when {
+            decodedBody.contains("\"variant\":\"favorites\"") ||
+                decodedBody.contains("\"feed_view_type\":\"favorites\"") -> InstagramFeedVariant.FAVORITES
+            decodedBody.contains("\"variant\":\"following\"") ||
+                decodedBody.contains("\"feed_view_type\":\"following\"") -> InstagramFeedVariant.FOLLOWING
+            else -> currentFeedVariant
+        }
+    }
+
     private fun hasNonNullAfterCursor(formBody: String): Boolean {
         for (pair in formBody.split('&')) {
             val idx = pair.indexOf('=')
@@ -542,8 +596,9 @@ internal object InstagramWebBridge {
 
     private fun clearState() {
         clearCapturedPayloads()
-        feedTimelineTemplate = null
-        feedPaginationTemplate = null
+        feedTimelineTemplates.clear()
+        feedPaginationTemplates.clear()
+        currentFeedVariant = InstagramFeedVariant.HOME
         profilePostsTemplate = null
         profileReelsTemplate = null
         lastCapturedHeaders = emptyMap()
@@ -1044,24 +1099,32 @@ internal object InstagramWebBridge {
     suspend fun fetchHomeFeedAndStories(
         context: Context,
         session: InstagramSession,
-        targetPosts: Int = 8
+        targetPosts: Int = 8,
+        variant: InstagramFeedVariant = InstagramFeedVariant.HOME
     ): HomeCaptureResult = bridgeMutex.withLock {
         val wv = ensureWebView(context, session) ?: return@withLock HomeCaptureResult(
             error = "Could not initialize Instagram Web engine."
         )
         clearCapturedPayloads()
         lastFeedScrollCount = 0
+        currentFeedVariant = variant
+        val targetUrl = feedUrlForVariant(variant)
+        val targetPageKind = feedPageKindForVariant(variant)
 
         val startTime = System.currentTimeMillis()
         val finalUrl = navigateAndWait(
             wv = wv,
-            url = "$BASE_URL/",
-            pageKind = "home",
+            url = targetUrl,
+            pageKind = targetPageKind,
             timeoutMs = 9_000L,
             isSatisfied = {
                 val snap = snapshotPayloads()
                 val (posts, _, extras) = extractFromPayloadsForHome(snap)
-                posts.size >= 4 || (posts.isNotEmpty() && extras.first.isNotEmpty())
+                if (variant == InstagramFeedVariant.HOME) {
+                    posts.size >= 4 || (posts.isNotEmpty() && extras.first.isNotEmpty())
+                } else {
+                    posts.size >= 4
+                }
             }
         )
         if (finalUrl.contains("/accounts/login", ignoreCase = true)) {
@@ -1092,19 +1155,28 @@ internal object InstagramWebBridge {
         var moreAvailable = false
         var currentUser: InstagramUser? = null
 
-        boot.ssrFeedPage?.items?.forEach { combinedPosts[it.id] = it }
-        if (!boot.ssrFeedPage?.nextMaxId.isNullOrBlank()) {
-            nextCursor = boot.ssrFeedPage?.nextMaxId
-            moreAvailable = boot.ssrFeedPage?.moreAvailable == true
+        val (capPosts, capPage, capExtras) = extractFromPayloadsForHome(snapshotPayloads())
+        val ssrItems = boot.ssrFeedPage?.items.orEmpty()
+        // Prefer the live captured payload order whenever it is rich or for chronological variants
+        if (capPosts.size >= 4 || (variant != InstagramFeedVariant.HOME && capPosts.isNotEmpty())) {
+            capPosts.forEach { combinedPosts[it.id] = it }
+            if (!capPage.first.isNullOrBlank()) {
+                nextCursor = capPage.first
+                moreAvailable = capPage.second
+            }
+        } else {
+            ssrItems.forEach { combinedPosts[it.id] = it }
+            if (!boot.ssrFeedPage?.nextMaxId.isNullOrBlank()) {
+                nextCursor = boot.ssrFeedPage?.nextMaxId
+                moreAvailable = boot.ssrFeedPage?.moreAvailable == true
+            }
+            capPosts.forEach { combinedPosts[it.id] = it }
+            if (!capPage.first.isNullOrBlank()) {
+                nextCursor = capPage.first
+                moreAvailable = capPage.second
+            }
         }
         boot.ssrStoryReels?.forEach { combinedStories[it.user.id] = it }
-
-        val (capPosts, capPage, capExtras) = extractFromPayloadsForHome(snapshotPayloads())
-        capPosts.forEach { combinedPosts[it.id] = it }
-        if (!capPage.first.isNullOrBlank()) {
-            nextCursor = capPage.first
-            moreAvailable = capPage.second
-        }
         capExtras.first.forEach { combinedStories[it.user.id] = it }
         currentUser = capExtras.second
 
@@ -1163,7 +1235,8 @@ internal object InstagramWebBridge {
         context: Context,
         session: InstagramSession,
         existingIds: Set<String> = emptySet(),
-        cursorHint: String? = null
+        cursorHint: String? = null,
+        variant: InstagramFeedVariant = InstagramFeedVariant.HOME
     ): HomeCaptureResult = bridgeMutex.withLock {
         val wv = ensureWebView(context, session) ?: return@withLock HomeCaptureResult(
             error = "Could not initialize Instagram Web engine."
@@ -1173,9 +1246,11 @@ internal object InstagramWebBridge {
         var nextCursor: String? = null
         var moreAvailable = false
         val stories = LinkedHashMap<String, InstagramStoryReel>()
+        val targetUrl = feedUrlForVariant(variant)
+        val targetPageKind = feedPageKindForVariant(variant)
 
         // Strategy 1 (FAST ~300–600ms): Replay captured live template via Same-Origin fetch() first!
-        val tpl = feedPaginationTemplate ?: feedTimelineTemplate
+        val tpl = feedPaginationTemplates[variant] ?: feedTimelineTemplates[variant]
         val curUrlNow = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
         if (tpl != null && !cursorHint.isNullOrBlank() && !cursorHint.startsWith("scroll_") && curUrlNow.contains("instagram.com", ignoreCase = true)) {
             val patchedBody = patchFormBodyCursor(tpl.formBody, cursorHint)
@@ -1185,7 +1260,7 @@ internal object InstagramWebBridge {
                 method = "POST",
                 formBody = patchedBody,
                 headers = tpl.headers,
-                referer = "$BASE_URL/"
+                referer = targetUrl
             )
             if (fetchRes.status in 200..299 && fetchRes.body.isNotBlank()) {
                 val json = parseJsonBodySafe(fetchRes.body)
@@ -1204,13 +1279,14 @@ internal object InstagramWebBridge {
 
         // Strategy 2 (Fallback): Native scroll on the warm home WebView
         if (collectedNew.isEmpty()) {
-            if (currentPageKind != "home") {
+            if (currentPageKind != targetPageKind) {
                 clearCapturedPayloads()
                 lastFeedScrollCount = 0
+                currentFeedVariant = variant
                 val url = navigateAndWait(
                     wv = wv,
-                    url = "$BASE_URL/",
-                    pageKind = "home",
+                    url = targetUrl,
+                    pageKind = targetPageKind,
                     timeoutMs = 7_000L,
                     isSatisfied = {
                         extractFromPayloadsForHome(snapshotPayloads()).first.isNotEmpty()
