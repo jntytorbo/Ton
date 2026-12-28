@@ -2,10 +2,13 @@ package com.example.ui.screens.instagram
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -120,6 +123,59 @@ private val StoryRingGradient = Brush.linearGradient(
         Color(0xFF8134AF)
     )
 )
+
+internal val InstagramLikedColor = Color(0xFFFF3040)
+
+/**
+ * Elastic carousel page indicator dots where the active dot expands smoothly into a capsule.
+ */
+@Composable
+internal fun InstagramCarouselDots(
+    pageCount: Int,
+    currentPage: Int,
+    activeColor: Color,
+    inactiveColor: Color,
+    modifier: Modifier = Modifier
+) {
+    if (pageCount <= 1) return
+    val visibleCount = pageCount.coerceAtMost(8)
+    val mappedActive = if (pageCount <= visibleCount) {
+        currentPage.coerceIn(0, visibleCount - 1)
+    } else {
+        ((currentPage.toFloat() / (pageCount - 1).coerceAtLeast(1)) * (visibleCount - 1))
+            .toInt()
+            .coerceIn(0, visibleCount - 1)
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(visibleCount) { idx ->
+            val isActive = idx == mappedActive
+            val dotWidth by animateDpAsState(
+                targetValue = if (isActive) 14.dp else 5.dp,
+                animationSpec = spring(
+                    dampingRatio = 0.62f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "ig_carousel_dot_w_$idx"
+            )
+            val dotColor by animateColorAsState(
+                targetValue = if (isActive) activeColor else inactiveColor,
+                animationSpec = AppMotion.DefaultColorSpec,
+                label = "ig_carousel_dot_c_$idx"
+            )
+            Box(
+                modifier = Modifier
+                    .width(dotWidth)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
+    }
+}
 
 @Composable
 internal fun InstagramAvatarWithRing(
@@ -593,7 +649,7 @@ internal fun InstagramPostCard(
     isMuted: Boolean,
     onToggleMute: () -> Unit,
     onOpenProfile: (String) -> Unit,
-    onOpenMedia: (InstagramPost) -> Unit,
+    onOpenMedia: ((InstagramPost) -> Unit)? = null,
     onToggleBookmark: (InstagramPost) -> Unit,
     onUpgradeMedia: (InstagramPost) -> Unit = {},
     hasUnseenStory: Boolean = post.owner.hasActiveStory,
@@ -612,7 +668,22 @@ internal fun InstagramPostCard(
         label = "post_aspect"
     )
     var captionExpanded by remember(post.id) { mutableStateOf(false) }
-    var captionOverflowed by remember(post.id) { mutableStateOf(false) }
+    var captionOverflowed by remember(post.id, post.caption) { mutableStateOf(false) }
+    var bookmarkPulse by remember(post.id) { mutableStateOf(false) }
+    val bookmarkScale by animateFloatAsState(
+        targetValue = if (bookmarkPulse) 1.24f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.45f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "ig_bookmark_bounce"
+    )
+    LaunchedEffect(bookmarkPulse) {
+        if (bookmarkPulse) {
+            kotlinx.coroutines.delay(140L)
+            bookmarkPulse = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -709,12 +780,29 @@ internal fun InstagramPostCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
+                    var imageLoaded by remember(item.imageUrl) { mutableStateOf(false) }
                     var imageFailed by remember(item.imageUrl) { mutableStateOf(false) }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable { onOpenMedia(post) }
-                    ) {
+                    var wasMemoryCacheHit by remember(item.imageUrl) { mutableStateOf(false) }
+                    val revealAlpha = com.example.ui.components.rememberSceneCoverRevealAlpha(
+                        isImageLoaded = imageLoaded,
+                        isImageError = imageFailed,
+                        wasMemoryCacheHit = wasMemoryCacheHit,
+                        label = "ig_post_img_alpha"
+                    )
+                    val mediaBoxModifier = if (onOpenMedia != null) {
+                        Modifier.fillMaxSize().clickable { onOpenMedia(post) }
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                    Box(modifier = mediaBoxModifier) {
+                        if (revealAlpha < 0.99f && !imageFailed && item.imageUrl.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = 1f - revealAlpha }
+                                    .sharedShimmerBackground()
+                            )
+                        }
                         if (item.imageUrl.isNotBlank() && !imageFailed) {
                             AsyncImage(
                                 model = remember(item.imageUrl) {
@@ -725,11 +813,22 @@ internal fun InstagramPostCard(
                                         crossfadeMs = 180
                                     )
                                 },
-                                onError = { imageFailed = true },
+                                onSuccess = { resultState ->
+                                    if (resultState.result.dataSource == DataSource.MEMORY_CACHE) {
+                                        wasMemoryCacheHit = true
+                                    }
+                                    imageLoaded = true
+                                    imageFailed = false
+                                },
+                                onError = {
+                                    imageLoaded = true
+                                    imageFailed = true
+                                },
                                 contentDescription = post.caption.take(80).ifBlank { post.owner.username },
                                 contentScale = ContentScale.FillWidth,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .graphicsLayer { alpha = revealAlpha }
                                     .privacyImageBlur(enabled = shouldBlur)
                             )
                         } else {
@@ -770,32 +869,54 @@ internal fun InstagramPostCard(
             }
         }
 
-        // Bottom engagement bar: Likes, Comments, Shares, and real Instagram Bookmark button
-        Row(
+        if (post.isCarousel) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                InstagramCarouselDots(
+                    pageCount = post.mediaItems.size,
+                    currentPage = pagerState.currentPage,
+                    activeColor = accent,
+                    inactiveColor = colors.textSecondary.copy(alpha = 0.35f)
+                )
+            }
+        }
+
+        // Bottom engagement bar: Likes, Comments, Shares, and Bookmark button
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val statsModifier = Modifier
                     .weight(1f)
                     .minimumInteractiveComponentSize()
-                    .clickable { onOpenMedia(post) }
+                    .let { base ->
+                        if (onOpenMedia != null) base.clickable { onOpenMedia(post) } else base
+                    }
                     .padding(horizontal = 4.dp, vertical = 8.dp)
-            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = statsModifier
                 ) {
-                    Icon(
-                        imageVector = appIcon(AppIconRole.HEART, isActive = post.hasLiked),
-                        contentDescription = stringResource(R.string.instagram_likes_cd),
-                        tint = if (post.hasLiked) Color(0xFFFF3040) else colors.textPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = appIcon(AppIconRole.HEART, isActive = post.hasLiked),
+                            contentDescription = stringResource(R.string.instagram_likes_cd),
+                            tint = if (post.hasLiked) InstagramLikedColor else colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
                     Text(
                         text = if (post.likeCountDisabled) {
                             stringResource(R.string.instagram_likes_hidden)
@@ -844,9 +965,17 @@ internal fun InstagramPostCard(
             }
 
             IconButton(
-                onClick = { onToggleBookmark(post) },
+                onClick = {
+                    bookmarkPulse = true
+                    onToggleBookmark(post)
+                },
                 enabled = !isTogglingBookmark,
-                modifier = Modifier.testTag("instagram_bookmark_${post.id}")
+                modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = bookmarkScale
+                        scaleY = bookmarkScale
+                    }
+                    .testTag("instagram_bookmark_${post.id}")
             ) {
                 val bookmarkTint by animateColorAsState(
                     targetValue = if (post.hasSaved) accent else colors.textPrimary,
@@ -883,6 +1012,7 @@ internal fun InstagramPostCard(
                     }
                 }
             }
+            }
         }
 
         if (post.caption.isNotBlank()) {
@@ -895,29 +1025,50 @@ internal fun InstagramPostCard(
                     }
                     .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
             ) {
-                Text(
-                    text = post.caption,
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = if (captionExpanded) Int.MAX_VALUE else 4,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { layout ->
-                        if (!captionExpanded && layout.hasVisualOverflow) {
-                            captionOverflowed = true
-                        }
-                    }
-                )
-                if (captionOverflowed) {
+                Box(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = stringResource(
-                            if (captionExpanded) R.string.instagram_caption_less else R.string.instagram_caption_more
-                        ),
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 2.dp)
+                        text = post.caption,
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = if (captionExpanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { layout ->
+                            if (!captionExpanded) {
+                                captionOverflowed = layout.hasVisualOverflow
+                            }
+                        }
                     )
+                    if (captionOverflowed && !captionExpanded) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, colors.background.copy(alpha = 0.72f))
+                                    )
+                                )
+                        )
+                    }
+                }
+                if (captionOverflowed) {
+                    Crossfade(
+                        targetState = captionExpanded,
+                        animationSpec = AppMotion.DefaultFloatSpec,
+                        label = "ig_caption_toggle_label"
+                    ) { expanded ->
+                        Text(
+                            text = stringResource(
+                                if (expanded) R.string.instagram_caption_less else R.string.instagram_caption_more
+                            ),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
                 }
             }
         } else {
@@ -956,13 +1107,32 @@ internal fun InstagramGridTile(
         derivedStateOf { imageAlpha < 0.99f }
     }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.6f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "ig_grid_tile_press_scale"
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(4f / 5f)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(3.dp))
             .background(palette.cardBg)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .testTag("instagram_grid_tile_${post.id}")
     ) {
         if (showShimmer && !tileFailed) {
@@ -1220,7 +1390,7 @@ internal fun InstagramAccountSheet(
         subtitle = if (session.isLoggedIn) {
             if (session.username.isNotBlank()) "@${session.username}" else stringResource(R.string.instagram_session_active)
         } else {
-            "Not signed in"
+            stringResource(R.string.instagram_not_signed_in)
         },
         onDismissRequest = onDismiss,
         colors = colors
@@ -1276,13 +1446,13 @@ internal fun InstagramAccountSheet(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        SettingsSectionHeader(text = "Account")
+        SettingsSectionHeader(text = stringResource(R.string.instagram_account_section))
         GroupedCard(colors = colors) {
             if (session.isLoggedIn) {
                 val ownTarget = session.username.ifBlank { session.dsUserId.ifBlank { "me" } }
                 SettingsBottomSheetOptionRow(
                     title = stringResource(R.string.instagram_view_my_profile),
-                    subtitle = if (session.username.isNotBlank()) "@${session.username}" else "View your Instagram profile",
+                    subtitle = if (session.username.isNotBlank()) "@${session.username}" else stringResource(R.string.instagram_view_profile_subtitle),
                     iconRole = AppIconRole.ACTOR,
                     onClick = {
                         onDismiss()
@@ -1294,7 +1464,7 @@ internal fun InstagramAccountSheet(
             }
             SettingsBottomSheetOptionRow(
                 title = if (session.isLoggedIn) stringResource(R.string.instagram_refresh_session) else stringResource(R.string.instagram_sign_in_web),
-                subtitle = "Opens instagram.com in WebView to capture session cookies securely",
+                subtitle = stringResource(R.string.instagram_sign_in_subtitle),
                 iconRole = AppIconRole.LANGUAGE_WEB,
                 onClick = {
                     onDismiss()
@@ -1306,7 +1476,7 @@ internal fun InstagramAccountSheet(
                 SettingsDivider(colors = colors)
                 SettingsBottomSheetOptionRow(
                     title = stringResource(R.string.instagram_sign_out),
-                    subtitle = "Removes encrypted cookies from this device only",
+                    subtitle = stringResource(R.string.instagram_sign_out_subtitle),
                     iconRole = AppIconRole.DELETE,
                     danger = true,
                     onClick = { showSignOutConfirm = true },
@@ -1481,7 +1651,9 @@ internal fun InstagramAccountSheet(
                                     imageVector = appIcon(
                                         if (passphraseVisible) AppIconRole.VISIBILITY_OFF else AppIconRole.VISIBILITY
                                     ),
-                                    contentDescription = if (passphraseVisible) "Hide passphrase" else "Show passphrase",
+                                    contentDescription = stringResource(
+                                        if (passphraseVisible) R.string.instagram_hide_passphrase else R.string.instagram_show_passphrase
+                                    ),
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -1560,7 +1732,7 @@ internal fun InstagramAccountSheet(
                         )
                     } else {
                         Text(
-                            text = "Decrypt & Restore",
+                            text = stringResource(R.string.instagram_decrypt_restore),
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1609,9 +1781,10 @@ internal fun InstagramAccountSheet(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.danger,
                         contentColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.testTag("instagram_cloud_remove_confirm_button")
                 ) {
-                    Text("Remove", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.instagram_common_remove), fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1641,7 +1814,8 @@ internal fun InstagramAccountSheet(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.danger,
                         contentColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.testTag("instagram_sign_out_confirm_button")
                 ) {
                     Text(stringResource(R.string.instagram_sign_out), fontWeight = FontWeight.Bold)
                 }

@@ -19,7 +19,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -84,10 +86,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -117,6 +124,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.decode.DataSource as CoilDataSource
 import coil.request.ImageRequest
 import com.example.R
 import com.example.network.InstagramApiResult
@@ -133,6 +141,8 @@ import com.example.ui.components.SafeScreenBackHandler
 import com.example.ui.components.SettingsCircleIconButton
 import com.example.ui.components.SettingsColors
 import com.example.ui.components.SettingsModalBottomSheet
+import com.example.ui.components.rememberSceneCoverRevealAlpha
+import com.example.ui.components.sharedShimmerBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -635,7 +645,7 @@ internal fun InstagramLoginSheet(
                 }
                 SettingsCircleIconButton(
                     icon = appIcon(AppIconRole.REFRESH),
-                    contentDescription = "Reload login page",
+                    contentDescription = stringResource(R.string.instagram_login_reload_cd),
                     onClick = {
                         statusMessage = null
                         statusIsError = false
@@ -643,7 +653,8 @@ internal fun InstagramLoginSheet(
                         autoSplashRecoveryCount = 0
                         webViewRef?.reload()
                     },
-                    colors = colors
+                    colors = colors,
+                    modifier = Modifier.testTag("instagram_login_reload_button")
                 )
             }
             // Slim utility toolbar row
@@ -659,16 +670,19 @@ internal fun InstagramLoginSheet(
                     shape = CircleShape,
                     color = colors.buttonContainer,
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(34.dp)
+                        .height(48.dp)
                         .testTag("instagram_login_ua_toggle")
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (isDesktopMode) "Mobile" else "Desktop",
+                            text = if (isDesktopMode) {
+                                stringResource(R.string.instagram_login_mode_mobile)
+                            } else {
+                                stringResource(R.string.instagram_login_mode_desktop)
+                            },
                             color = colors.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -679,21 +693,25 @@ internal fun InstagramLoginSheet(
                 Spacer(modifier = Modifier.weight(1f))
                 SettingsCircleIconButton(
                     icon = appIcon(AppIconRole.DELETE),
-                    contentDescription = "Clear cookies and reset login",
+                    contentDescription = stringResource(R.string.instagram_login_reset_cd),
                     onClick = { resetWebViewAndCookies() },
                     colors = colors,
                     modifier = Modifier.testTag("instagram_login_reset_button")
                 )
                 SettingsCircleIconButton(
                     icon = appIcon(AppIconRole.OPEN_IN_NEW),
-                    contentDescription = "Open Instagram login in browser",
+                    contentDescription = stringResource(R.string.instagram_login_open_browser_cd),
                     onClick = {
                         runCatching {
                             context.startActivity(
                                 Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl.ifBlank { InstagramClient.LOGIN_URL }))
                             )
                         }.onFailure {
-                            Toast.makeText(context, "No browser app available", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.instagram_no_browser_error),
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     },
                     colors = colors,
@@ -1049,7 +1067,7 @@ internal fun InstagramLoginSheet(
                         .height(48.dp)
                         .testTag("instagram_login_paste_cookie_button")
                 ) {
-                    Text("Cookie", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(stringResource(R.string.instagram_login_cookie), fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
                 Button(
                     onClick = { inspectCookiesAndCapture(webViewRef, manual = true) },
@@ -1496,25 +1514,14 @@ internal fun InstagramStoryViewer(
         }
         AnimatedContent(
             targetState = storyContentState,
-            transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+            transitionSpec = { fadeIn(AppMotion.DefaultFloatSpec) togetherWith fadeOut(AppMotion.DefaultFloatSpec) },
             label = "ig_story_content_state",
             modifier = Modifier.fillMaxSize()
         ) { stateSlot ->
             Box(modifier = Modifier.fillMaxSize()) {
                 when (stateSlot) {
                     0 -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(color = Color.White)
-                            Text(
-                                text = stringResource(R.string.instagram_story_loading),
-                                color = Color.White.copy(alpha = 0.8f),
-                                fontSize = 13.sp
-                            )
-                        }
+                        InstagramStoryViewerSkeleton()
                     }
                     1 -> {
                         Column(
@@ -1550,7 +1557,7 @@ internal fun InstagramStoryViewer(
                                     ),
                                     modifier = Modifier.height(48.dp).testTag("instagram_story_error_close_button")
                                 ) {
-                                    Text("Close")
+                                    Text(stringResource(R.string.instagram_common_close))
                                 }
                             }
                         }
@@ -1868,11 +1875,71 @@ internal fun InstagramPostDetailViewer(
     val pagerState = rememberPagerState(pageCount = { post.mediaItems.size.coerceAtLeast(1) })
     var isMuted by remember { mutableStateOf(true) }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val scrollState = rememberScrollState()
+    var totalDragY by remember { mutableFloatStateOf(0f) }
+    var dismissedByDrag by remember(post.id) { mutableStateOf(false) }
+    val dragProgress = (totalDragY / 420f).coerceIn(0f, 1f)
+    val animatedDragOffsetY by animateFloatAsState(
+        targetValue = totalDragY.coerceAtLeast(0f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "ig_post_detail_drag_y"
+    )
+    val animatedDragScale by animateFloatAsState(
+        targetValue = 1f - (dragProgress * 0.08f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "ig_post_detail_drag_scale"
+    )
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val dragDismissNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (totalDragY > 0f && source == NestedScrollSource.UserInput && available.y < 0f) {
+                    val consumedY = maxOf(available.y, -totalDragY)
+                    totalDragY = (totalDragY + consumedY).coerceAtLeast(0f)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && scrollState.value == 0) {
+                    totalDragY = (totalDragY + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (totalDragY > 180f && !dismissedByDrag) {
+                    dismissedByDrag = true
+                    totalDragY = 0f
+                    latestOnDismiss()
+                    return available
+                }
+                totalDragY = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+
+    var bookmarkPulse by remember { mutableStateOf(false) }
+    val bookmarkScale by animateFloatAsState(
+        targetValue = if (bookmarkPulse) 1.24f else 1f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium),
+        finishedListener = { if (bookmarkPulse) bookmarkPulse = false },
+        label = "ig_detail_bookmark_scale"
+    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = animatedDragOffsetY * 0.55f
+                scaleX = animatedDragScale
+                scaleY = animatedDragScale
+            }
             .background(colors.background)
+            .nestedScroll(dragDismissNestedScroll)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1883,6 +1950,24 @@ internal fun InstagramPostDetailViewer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDragY = 0f },
+                        onDragEnd = {
+                            if (totalDragY > 180f && !dismissedByDrag) {
+                                dismissedByDrag = true
+                                latestOnDismiss()
+                            }
+                            totalDragY = 0f
+                        },
+                        onDragCancel = { totalDragY = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (dragAmount > 0f || totalDragY > 0f) {
+                                totalDragY = (totalDragY + dragAmount).coerceAtLeast(0f)
+                            }
+                        }
+                    )
+                }
                 .padding(top = statusTop + 6.dp, start = 10.dp, end = 10.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1918,21 +2003,39 @@ internal fun InstagramPostDetailViewer(
                     colors = colors,
                     blurImages = shouldBlur
                 )
-                Text(
-                    text = post.owner.username,
-                    color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (post.owner.isVerified) {
-                    Icon(
-                        imageVector = appIcon(AppIconRole.VERIFIED),
-                        contentDescription = stringResource(R.string.instagram_verified_cd),
-                        tint = accent,
-                        modifier = Modifier.size(16.dp)
-                    )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = post.owner.username,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (post.owner.isVerified) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.VERIFIED),
+                                contentDescription = stringResource(R.string.instagram_verified_cd),
+                                tint = accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    val timeLabel = remember(post.takenAtSeconds) {
+                        formatInstagramRelativeTime(post.takenAtSeconds)
+                    }
+                    if (timeLabel.isNotEmpty()) {
+                        Text(
+                            text = timeLabel,
+                            color = colors.textSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -1941,7 +2044,7 @@ internal fun InstagramPostDetailViewer(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
         ) {
             val currentItem = post.mediaItems.getOrNull(pagerState.currentPage)
             val targetAspect = currentItem?.aspectRatio ?: post.mediaItems.firstOrNull()?.aspectRatio ?: 1f
@@ -1977,24 +2080,53 @@ internal fun InstagramPostDetailViewer(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
+                        var imageLoaded by remember(item.imageUrl) { mutableStateOf(false) }
                         var imgFailed by remember(item.imageUrl) { mutableStateOf(false) }
+                        var wasMemoryCacheHit by remember(item.imageUrl) { mutableStateOf(false) }
+                        val revealAlpha = rememberSceneCoverRevealAlpha(
+                            isImageLoaded = imageLoaded,
+                            isImageError = imgFailed,
+                            wasMemoryCacheHit = wasMemoryCacheHit,
+                            label = "ig_detail_img_alpha"
+                        )
                         if (!imgFailed && item.imageUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = remember(item.imageUrl) {
-                                    InstagramMediaCache.buildImageRequest(
-                                        context = context,
-                                        url = item.imageUrl,
-                                        sizePx = null,
-                                        crossfadeMs = 160
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (revealAlpha < 0.99f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = 1f - revealAlpha }
+                                            .sharedShimmerBackground()
                                     )
-                                },
-                                onError = { imgFailed = true },
-                                contentDescription = post.caption.take(80).ifBlank { post.owner.username },
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .privacyImageBlur(enabled = shouldBlur)
-                            )
+                                }
+                                AsyncImage(
+                                    model = remember(item.imageUrl) {
+                                        InstagramMediaCache.buildImageRequest(
+                                            context = context,
+                                            url = item.imageUrl,
+                                            sizePx = null,
+                                            crossfadeMs = 160
+                                        )
+                                    },
+                                    onSuccess = { resultState ->
+                                        if (resultState.result.dataSource == CoilDataSource.MEMORY_CACHE) {
+                                            wasMemoryCacheHit = true
+                                        }
+                                        imageLoaded = true
+                                        imgFailed = false
+                                    },
+                                    onError = {
+                                        imageLoaded = true
+                                        imgFailed = true
+                                    },
+                                    contentDescription = post.caption.take(80).ifBlank { post.owner.username },
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = revealAlpha }
+                                        .privacyImageBlur(enabled = shouldBlur)
+                                )
+                            }
                         } else {
                             Box(
                                 modifier = Modifier.fillMaxSize().background(colors.buttonContainer),
@@ -2029,6 +2161,22 @@ internal fun InstagramPostDetailViewer(
                 }
             }
 
+            if (post.isCarousel) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    InstagramCarouselDots(
+                        pageCount = post.mediaItems.size,
+                        currentPage = pagerState.currentPage,
+                        activeColor = accent,
+                        inactiveColor = colors.textSecondary.copy(alpha = 0.35f)
+                    )
+                }
+            }
+
             // Bottom engagement row: Likes, Comments, Shares, single Bookmark action
             Row(
                 modifier = Modifier
@@ -2048,7 +2196,7 @@ internal fun InstagramPostDetailViewer(
                         Icon(
                             imageVector = appIcon(AppIconRole.HEART, isActive = post.hasLiked),
                             contentDescription = stringResource(R.string.instagram_likes_cd),
-                            tint = if (post.hasLiked) Color(0xFFFF3040) else colors.textPrimary,
+                            tint = if (post.hasLiked) InstagramLikedColor else colors.textPrimary,
                             modifier = Modifier.size(21.dp)
                         )
                         Text(
@@ -2096,21 +2244,19 @@ internal fun InstagramPostDetailViewer(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    val timeLabel = remember(post.takenAtSeconds) {
-                        formatInstagramRelativeTime(post.takenAtSeconds)
-                    }
-                    if (timeLabel.isNotEmpty()) {
-                        Text(
-                            text = timeLabel,
-                            color = colors.textSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
                 }
                 IconButton(
-                    onClick = { onToggleBookmark(post) },
+                    onClick = {
+                        bookmarkPulse = true
+                        onToggleBookmark(post)
+                    },
                     enabled = !isTogglingBookmark,
-                    modifier = Modifier.testTag("instagram_post_viewer_bookmark_button")
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = bookmarkScale
+                            scaleY = bookmarkScale
+                        }
+                        .testTag("instagram_post_viewer_bookmark_button")
                 ) {
                     val bookmarkTint by animateColorAsState(
                         targetValue = if (post.hasSaved) accent else colors.textPrimary,
@@ -2180,6 +2326,7 @@ internal fun InstagramFeedPostBrowser(
     accent: Color,
     blurCovers: Boolean,
     togglingSaveIds: Set<String>,
+    storyReelByUserId: Map<String, InstagramStoryReel> = emptyMap(),
     onOpenProfile: (String) -> Unit,
     onToggleBookmark: (InstagramPost) -> Unit,
     onUpgradeMedia: (InstagramPost) -> Unit,
@@ -2194,6 +2341,52 @@ internal fun InstagramFeedPostBrowser(
     )
     var isMuted by remember { mutableStateOf(true) }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var totalDragY by remember { mutableFloatStateOf(0f) }
+    var dismissedByDrag by remember(initialPostId) { mutableStateOf(false) }
+    val dragProgress = (totalDragY / 420f).coerceIn(0f, 1f)
+    val animatedDragOffsetY by animateFloatAsState(
+        targetValue = totalDragY.coerceAtLeast(0f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "ig_browser_drag_y"
+    )
+    val animatedDragScale by animateFloatAsState(
+        targetValue = 1f - (dragProgress * 0.08f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "ig_browser_drag_scale"
+    )
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val dragDismissNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (totalDragY > 0f && source == NestedScrollSource.UserInput && available.y < 0f) {
+                    val consumedY = maxOf(available.y, -totalDragY)
+                    totalDragY = (totalDragY + consumedY).coerceAtLeast(0f)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (source == NestedScrollSource.UserInput && available.y > 0f && atTop) {
+                    totalDragY = (totalDragY + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (totalDragY > 180f && !dismissedByDrag) {
+                    dismissedByDrag = true
+                    totalDragY = 0f
+                    latestOnDismiss()
+                    return available
+                }
+                totalDragY = 0f
+                return Velocity.Zero
+            }
+        }
+    }
 
     LaunchedEffect(initialPostId) {
         posts.firstOrNull { it.id == initialPostId }?.let(onUpgradeMedia)
@@ -2202,7 +2395,13 @@ internal fun InstagramFeedPostBrowser(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = animatedDragOffsetY * 0.55f
+                scaleX = animatedDragScale
+                scaleY = animatedDragScale
+            }
             .background(colors.background)
+            .nestedScroll(dragDismissNestedScroll)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2213,6 +2412,24 @@ internal fun InstagramFeedPostBrowser(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDragY = 0f },
+                        onDragEnd = {
+                            if (totalDragY > 180f && !dismissedByDrag) {
+                                dismissedByDrag = true
+                                latestOnDismiss()
+                            }
+                            totalDragY = 0f
+                        },
+                        onDragCancel = { totalDragY = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (dragAmount > 0f || totalDragY > 0f) {
+                                totalDragY = (totalDragY + dragAmount).coerceAtLeast(0f)
+                            }
+                        }
+                    )
+                }
                 .padding(top = statusTop + 6.dp, start = 10.dp, end = 10.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2263,9 +2480,10 @@ internal fun InstagramFeedPostBrowser(
                         onDismiss()
                         onOpenProfile(username)
                     },
-                    onOpenMedia = {},
+                    onOpenMedia = null,
                     onToggleBookmark = onToggleBookmark,
                     onUpgradeMedia = onUpgradeMedia,
+                    hasUnseenStory = storyReelByUserId[post.owner.id]?.hasUnseen ?: post.owner.hasActiveStory,
                     modifier = Modifier.animateItem(
                         fadeInSpec = AppMotion.DefaultFloatSpec,
                         placementSpec = AppMotion.DefaultIntOffsetSpec,

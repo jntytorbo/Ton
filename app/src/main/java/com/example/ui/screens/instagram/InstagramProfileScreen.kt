@@ -7,8 +7,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,7 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -237,7 +240,7 @@ fun InstagramProfileScreen(
                         if (!isRadialNavEnabled) {
                             SettingsCircleIconButton(
                                 icon = appIcon(AppIconRole.BACK),
-                                contentDescription = "Back",
+                                contentDescription = stringResource(R.string.instagram_common_back),
                                 onClick = onBack,
                                 colors = colors,
                                 modifier = Modifier.testTag("instagram_profile_back_button")
@@ -271,7 +274,11 @@ fun InstagramProfileScreen(
 
             AnimatedContent(
                 targetState = rootState,
-                transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                transitionSpec = {
+                    (fadeIn(AppMotion.DefaultFloatSpec) +
+                        slideInVertically(AppMotion.DefaultIntOffsetSpec) { 24 }) togetherWith
+                        fadeOut(AppMotion.DefaultFloatSpec)
+                },
                 label = "instagram_profile_root_state",
                 modifier = Modifier
                     .fillMaxSize()
@@ -291,10 +298,10 @@ fun InstagramProfileScreen(
                         ) {
                             InstagramNoticeCard(
                                 title = when (profileState.issue.kind) {
-                                    InstagramIssueKind.AUTH_REQUIRED -> "Sign In Required"
-                                    InstagramIssueKind.CHALLENGE_REQUIRED -> "Verification Required"
-                                    InstagramIssueKind.RATE_LIMITED -> "Rate Limited"
-                                    else -> "Profile Unavailable"
+                                    InstagramIssueKind.AUTH_REQUIRED -> stringResource(R.string.instagram_sign_in_required_title)
+                                    InstagramIssueKind.CHALLENGE_REQUIRED -> stringResource(R.string.instagram_verification_required_title)
+                                    InstagramIssueKind.RATE_LIMITED -> stringResource(R.string.instagram_rate_limited_title)
+                                    else -> stringResource(R.string.instagram_profile_unavailable_title)
                                 },
                                 subtitle = profileState.issue.message,
                                 actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
@@ -441,7 +448,11 @@ fun InstagramProfileScreen(
                                                                     Intent(Intent.ACTION_VIEW, Uri.parse(safeExternalUrl))
                                                                 )
                                                             }.onFailure {
-                                                                Toast.makeText(context, "Cannot open link", Toast.LENGTH_SHORT).show()
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    context.getString(R.string.instagram_cannot_open_link),
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
                                                             }
                                                         },
                                                     contentAlignment = Alignment.CenterStart
@@ -494,7 +505,7 @@ fun InstagramProfileScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
-                                                    text = "Posts",
+                                                    text = stringResource(R.string.instagram_tab_posts),
                                                     fontWeight = if (displayTabIndex == 0) FontWeight.Bold else FontWeight.SemiBold,
                                                     color = postsTabColor,
                                                     fontSize = 14.sp
@@ -514,7 +525,7 @@ fun InstagramProfileScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
-                                                    text = "Reels",
+                                                    text = stringResource(R.string.instagram_tab_reels),
                                                     fontWeight = if (displayTabIndex == 1) FontWeight.Bold else FontWeight.SemiBold,
                                                     color = reelsTabColor,
                                                     fontSize = 14.sp
@@ -613,7 +624,11 @@ fun InstagramProfileScreen(
                                 ) {
                                     AnimatedContent(
                                         targetState = pageState,
-                                        transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                                        transitionSpec = {
+                                            (fadeIn(AppMotion.DefaultFloatSpec) +
+                                                slideInVertically(AppMotion.DefaultIntOffsetSpec) { 24 }) togetherWith
+                                                fadeOut(AppMotion.DefaultFloatSpec)
+                                        },
                                         label = "instagram_profile_tab_state_$page",
                                         modifier = Modifier.fillMaxSize()
                                     ) { tabSlot ->
@@ -628,7 +643,7 @@ fun InstagramProfileScreen(
                                                     InstagramNoticeCard(
                                                         title = stringResource(R.string.instagram_private_account),
                                                         subtitle = stringResource(R.string.instagram_private_account_hint),
-                                                        actionLabel = "Refresh",
+                                                        actionLabel = stringResource(R.string.instagram_common_refresh),
                                                         onAction = { igViewModel.loadProfile(profileKey, force = true) },
                                                         colors = colors,
                                                         useInstagramIcon = true,
@@ -693,7 +708,7 @@ fun InstagramProfileScreen(
                                                         } else {
                                                             "No posts were returned for @${user?.username.orEmpty().ifBlank { profileKey }}."
                                                         },
-                                                        actionLabel = "Refresh",
+                                                        actionLabel = stringResource(R.string.instagram_common_refresh),
                                                         onAction = {
                                                             if (page == 1) igViewModel.loadProfileReels(profileKey, force = true)
                                                             else igViewModel.loadProfile(profileKey, force = true)
@@ -743,16 +758,7 @@ fun InstagramProfileScreen(
                                                     val activeMoreAvailable = if (page == 1) profileState.reelsMoreAvailable else profileState.moreAvailable
                                                     if (activeLoadingMore) {
                                                         item(key = "profile_loading_more_$page", span = { GridItemSpan(maxLineSpan) }) {
-                                                            Box(
-                                                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                                                contentAlignment = Alignment.Center
-                                                            ) {
-                                                                CircularProgressIndicator(
-                                                                    color = accent,
-                                                                    modifier = Modifier.size(24.dp),
-                                                                    strokeWidth = 2.4.dp
-                                                                )
-                                                            }
+                                                            InstagramGridLoadMoreSkeleton(tileCount = 3)
                                                         }
                                                     } else if (page == 0 && user != null && profileState.issue.kind != InstagramIssueKind.NONE) {
                                                         item(key = "profile_pagination_error", span = { GridItemSpan(maxLineSpan) }) {
@@ -769,7 +775,7 @@ fun InstagramProfileScreen(
                                                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                                     ) {
                                                                         Text(
-                                                                            text = profileState.issue.message.ifBlank { "Could not load more posts." },
+                                                                            text = profileState.issue.message.ifBlank { stringResource(R.string.instagram_load_more_error) },
                                                                             color = colors.textSecondary,
                                                                             fontSize = 12.5.sp,
                                                                             modifier = Modifier.weight(1f)
@@ -904,6 +910,9 @@ fun InstagramProfileScreen(
             val activeId = viewerId ?: retainedViewerId
             val activePosts = if (displayedPosts.isNotEmpty()) displayedPosts else retainedViewerPosts
             val activeTitle = if (displayedPosts.isNotEmpty()) activeViewerTitle else retainedViewerTitle
+            val storyReelByUserId = remember(hubState.storyReels) {
+                hubState.storyReels.associateBy { it.user.id }
+            }
             if (activeId != null && activePosts.isNotEmpty()) {
                 InstagramFeedPostBrowser(
                     posts = activePosts,
@@ -914,6 +923,7 @@ fun InstagramProfileScreen(
                     accent = accent,
                     blurCovers = appSettings.blurCovers,
                     togglingSaveIds = hubState.togglingSaveIds,
+                    storyReelByUserId = storyReelByUserId,
                     onOpenProfile = { nextUsername ->
                         activePostViewerId = null
                         if (!nextUsername.equals(profileKey, ignoreCase = true)) {

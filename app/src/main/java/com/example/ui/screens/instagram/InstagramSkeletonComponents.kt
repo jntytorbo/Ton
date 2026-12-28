@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,7 +28,7 @@ import com.example.ui.screens.rememberHomeSkeletonWavePhase
 /**
  * Skeleton matching the clean (card-free) Instagram Profile layout:
  * 76.dp circular avatar, 3 stat columns, full name + @username + bio lines,
- * capsule tab bar, and a 3-column 4:5 Onlyhaven-style media grid.
+ * flat underline tab bar, and a 3-column 4:5 Onlyhaven-style media grid.
  */
 @Composable
 internal fun InstagramProfileSkeleton(
@@ -156,7 +157,7 @@ internal fun InstagramProfileSkeleton(
 }
 
 /**
- * Lightweight skeleton matching Instagram feed post cards (avatar + handle + 4:5 media + action row).
+ * Lightweight skeleton matching Instagram feed post cards (avatar + handle + 4:5 media + action row + bookmark + caption).
  */
 @Composable
 internal fun InstagramFeedSkeleton(
@@ -170,7 +171,7 @@ internal fun InstagramFeedSkeleton(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         repeat(cardCount) { idx ->
             Column(
@@ -180,7 +181,7 @@ internal fun InstagramFeedSkeleton(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -216,18 +217,50 @@ internal fun InstagramFeedSkeleton(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    repeat(3) { col ->
-                        Box(
-                            modifier = Modifier
-                                .width(42.dp)
-                                .height(14.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .homeShimmerBackground(phaseProvider, idx + col + 2, baseColor, highlightColor, isRtl)
-                        )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        repeat(3) { col ->
+                            Box(
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .homeShimmerBackground(phaseProvider, idx + col + 2, baseColor, highlightColor, isRtl)
+                            )
+                        }
                     }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .homeShimmerBackground(phaseProvider, idx + 4, baseColor, highlightColor, isRtl)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.86f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .homeShimmerBackground(phaseProvider, idx + 3, baseColor, highlightColor, isRtl)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.56f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .homeShimmerBackground(phaseProvider, idx + 4, baseColor, highlightColor, isRtl)
+                    )
                 }
             }
         }
@@ -326,3 +359,65 @@ internal fun InstagramStoriesTraySkeleton(
         }
     }
 }
+
+/**
+ * Full-bleed dark shimmer skeleton matching [InstagramStoryViewer] while story media loads.
+ */
+@Composable
+internal fun InstagramStoryViewerSkeleton(
+    modifier: Modifier = Modifier
+) {
+    val wavePhase = rememberHomeSkeletonWavePhase(active = true)
+    val phaseProvider = { wavePhase.value }
+    val baseColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f)
+    val highlightColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.20f)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Progress bar skeleton
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            repeat(3) { idx ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .homeShimmerBackground(phaseProvider, idx, baseColor, highlightColor, isRtl)
+                )
+            }
+        }
+        // Space reserved for the real story header (avatar, username, close button) rendered above
+        Spacer(modifier = Modifier.height(48.dp))
+        // Main media area placeholder
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .homeShimmerBackground(phaseProvider, 2, baseColor, highlightColor, isRtl)
+        )
+    }
+}
+
+/**
+ * Compact 3-tile skeleton row for infinite-scroll pagination in Saved and Profile grids.
+ */
+@Composable
+internal fun InstagramGridLoadMoreSkeleton(
+    tileCount: Int = 3,
+    modifier: Modifier = Modifier
+) {
+    InstagramGridSkeleton(
+        tileCount = tileCount,
+        modifier = modifier.padding(top = 2.dp, bottom = 10.dp)
+    )
+}
+

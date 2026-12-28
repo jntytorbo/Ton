@@ -1301,6 +1301,15 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             }
             state.copy(feedPosts = updatedFeed, savedPosts = updatedSaved)
         }
+        // Keep inactive feed variants (For you / Following / Favorites) in sync too
+        variantFeedCache.keys.toList().forEach { variant ->
+            val cached = variantFeedCache[variant] ?: return@forEach
+            if (cached.posts.any { it.id == post.id }) {
+                variantFeedCache[variant] = cached.copy(
+                    posts = cached.posts.map { p -> if (p.id == post.id) p.copy(hasSaved = isSaved) else p }
+                )
+            }
+        }
         _profileStates.update { map ->
             var changed = false
             val updated = map.mapValues { (_, profile) ->
@@ -1393,6 +1402,16 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                             if (existing.id == post.id) mergeUpgradedPost(existing, upgraded) else existing
                         } else state.savedPosts
                     )
+                }
+                variantFeedCache.keys.toList().forEach { variant ->
+                    val cached = variantFeedCache[variant] ?: return@forEach
+                    if (cached.posts.any { it.id == post.id }) {
+                        variantFeedCache[variant] = cached.copy(
+                            posts = cached.posts.map { existing ->
+                                if (existing.id == post.id) mergeUpgradedPost(existing, upgraded) else existing
+                            }
+                        )
+                    }
                 }
                 _profileStates.update { map ->
                     var changed = false

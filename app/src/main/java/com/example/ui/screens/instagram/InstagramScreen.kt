@@ -6,15 +6,19 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +44,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,7 +70,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -211,7 +220,11 @@ fun InstagramScreen(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val subtitleText: String? = if (!state.session.isLoggedIn) "Sign in via Web" else null
+    val subtitleText: String? = if (!state.session.isLoggedIn) {
+        stringResource(R.string.instagram_sign_in_web_short)
+    } else {
+        null
+    }
 
     val allowInlineVideo = activePostViewer == null &&
         state.activeStoryReel == null &&
@@ -273,7 +286,7 @@ fun InstagramScreen(
                                     if (!isRadialNavEnabled) {
                                         SettingsCircleIconButton(
                                             icon = appIcon(AppIconRole.BACK),
-                                            contentDescription = "Back",
+                                            contentDescription = stringResource(R.string.instagram_common_back),
                                             onClick = onBack,
                                             colors = colors,
                                             modifier = Modifier.testTag("instagram_back_button")
@@ -377,8 +390,8 @@ fun InstagramScreen(
                             contentAlignment = Alignment.TopCenter
                         ) {
                             InstagramNoticeCard(
-                                title = "Connect Instagram",
-                                subtitle = "Sign in through Instagram Web to browse your Feed, Stories, Actor Profiles, and account Bookmarks (Saved).",
+                                title = stringResource(R.string.instagram_connect_title),
+                                subtitle = stringResource(R.string.instagram_connect_subtitle),
                                 actionLabel = stringResource(R.string.instagram_sign_in_web),
                                 onAction = {
                                     loginInitialUrl = InstagramClient.LOGIN_URL
@@ -564,7 +577,7 @@ fun InstagramSavedScreen(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val subtitleText = "Instagram Bookmarks"
+    val subtitleText = stringResource(R.string.instagram_saved_subtitle)
 
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
@@ -591,7 +604,7 @@ fun InstagramSavedScreen(
                         if (!isRadialNavEnabled) {
                             SettingsCircleIconButton(
                                 icon = appIcon(AppIconRole.BACK),
-                                contentDescription = "Back",
+                                contentDescription = stringResource(R.string.instagram_common_back),
                                 onClick = onBack,
                                 colors = colors,
                                 modifier = Modifier.testTag("instagram_saved_back_button")
@@ -651,8 +664,8 @@ fun InstagramSavedScreen(
                             contentAlignment = Alignment.TopCenter
                         ) {
                             InstagramNoticeCard(
-                                title = "Connect Instagram",
-                                subtitle = "Sign in through Instagram Web to view your saved bookmarks.",
+                                title = stringResource(R.string.instagram_connect_title),
+                                subtitle = stringResource(R.string.instagram_saved_connect_subtitle),
                                 actionLabel = stringResource(R.string.instagram_sign_in_web),
                                 onAction = {
                                     loginInitialUrl = InstagramClient.LOGIN_URL
@@ -705,6 +718,9 @@ fun InstagramSavedScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             val activeId = viewerId ?: retainedSavedViewerId
+            val storyReelByUserId = remember(state.storyReels) {
+                state.storyReels.associateBy { it.user.id }
+            }
             if (activeId != null && activeBrowserPosts.isNotEmpty()) {
                 InstagramFeedPostBrowser(
                     posts = activeBrowserPosts,
@@ -715,6 +731,7 @@ fun InstagramSavedScreen(
                     accent = accent,
                     blurCovers = appSettings.blurCovers,
                     togglingSaveIds = state.togglingSaveIds,
+                    storyReelByUserId = storyReelByUserId,
                     onOpenProfile = { username ->
                         activePostViewerId = null
                         onOpenProfile(username)
@@ -800,76 +817,125 @@ private fun InstagramFeedTabContent(
         }
     }
 
-    PullToRefreshBox(
-        state = pullState,
-        isRefreshing = state.isFeedLoading && state.feedPosts.isNotEmpty(),
-        onRefresh = onRefresh,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = pullState,
-                isRefreshing = state.isFeedLoading && state.feedPosts.isNotEmpty(),
-                containerColor = colors.cardContainer,
-                color = colors.textPrimary,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-        },
-        modifier = Modifier.fillMaxSize()
-    ) {
-        val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
-        val storyReelByUserId = remember(state.storyReels) {
-            state.storyReels.associateBy { it.user.id }
+    var isVariantBarVisible by remember { mutableStateOf(true) }
+    val isAtTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 4
         }
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(
-                top = 6.dp,
-                bottom = if (isRadialNavEnabled) 84.dp else 28.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize().testTag("instagram_feed_list")
+    }
+    LaunchedEffect(isAtTop) {
+        if (isAtTop) isVariantBarVisible = true
+    }
+    val variantBarNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val delta = available.y
+                if (delta < -18f && isVariantBarVisible && listState.canScrollForward) {
+                    isVariantBarVisible = false
+                } else if (delta > 12f && !isVariantBarVisible) {
+                    isVariantBarVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val selectedPillTextColor = remember(accent) {
+        if (accent.luminance() > 0.55f) Color.Black else Color.White
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = isVariantBarVisible,
+            enter = slideInVertically(AppMotion.DefaultIntOffsetSpec) { -it } +
+                expandVertically(animationSpec = AppMotion.DefaultIntSizeSpec, expandFrom = Alignment.Top) +
+                fadeIn(AppMotion.DefaultFloatSpec),
+            exit = slideOutVertically(AppMotion.DefaultIntOffsetSpec) { -it } +
+                shrinkVertically(animationSpec = AppMotion.DefaultIntSizeSpec, shrinkTowards = Alignment.Top) +
+                fadeOut(AppMotion.DefaultFloatSpec)
         ) {
-            item(key = "feed_variant_selector", contentType = "variant_selector") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = SettingsTokens.PageGutter, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    InstagramFeedVariant.entries.forEach { variant ->
-                        val selected = state.feedVariant == variant
-                        val labelRes = when (variant) {
-                            InstagramFeedVariant.HOME -> R.string.instagram_feed_variant_home
-                            InstagramFeedVariant.FOLLOWING -> R.string.instagram_feed_variant_following
-                            InstagramFeedVariant.FAVORITES -> R.string.instagram_feed_variant_favorites
-                        }
-                        Surface(
-                            onClick = { onSelectVariant(variant) },
-                            shape = CircleShape,
-                            color = if (selected) accent else colors.cardContainer,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("instagram_feed_variant_${variant.name.lowercase()}")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = SettingsTokens.PageGutter, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                InstagramFeedVariant.entries.forEach { variant ->
+                    val selected = state.feedVariant == variant
+                    val labelRes = when (variant) {
+                        InstagramFeedVariant.HOME -> R.string.instagram_feed_variant_home
+                        InstagramFeedVariant.FOLLOWING -> R.string.instagram_feed_variant_following
+                        InstagramFeedVariant.FAVORITES -> R.string.instagram_feed_variant_favorites
+                    }
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) accent else colors.cardContainer,
+                        animationSpec = AppMotion.DefaultColorSpec,
+                        label = "ig_variant_bg_${variant.name}"
+                    )
+                    val pillTextColor by animateColorAsState(
+                        targetValue = if (selected) selectedPillTextColor else colors.textPrimary,
+                        animationSpec = AppMotion.DefaultColorSpec,
+                        label = "ig_variant_fg_${variant.name}"
+                    )
+                    Surface(
+                        onClick = { onSelectVariant(variant) },
+                        shape = CircleShape,
+                        color = pillBg,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("instagram_feed_variant_${variant.name.lowercase()}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(labelRes),
-                                    color = if (selected) Color.White else colors.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = stringResource(labelRes),
+                                color = pillTextColor,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
             }
+        }
 
-            // Stories tray cleanly rendered on HOME without a GroupedCard underneath
+        PullToRefreshBox(
+            state = pullState,
+            isRefreshing = state.isFeedLoading && state.feedPosts.isNotEmpty(),
+            onRefresh = onRefresh,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = state.isFeedLoading && state.feedPosts.isNotEmpty(),
+                    containerColor = colors.cardContainer,
+                    color = colors.textPrimary,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .nestedScroll(variantBarNestedScroll)
+        ) {
+            val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
+            val storyReelByUserId = remember(state.storyReels) {
+                state.storyReels.associateBy { it.user.id }
+            }
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(
+                    top = 4.dp,
+                    bottom = if (isRadialNavEnabled) 84.dp else 28.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().testTag("instagram_feed_list")
+            ) {
+                // Stories tray cleanly rendered on HOME without a GroupedCard underneath
             val storiesSlotState = if (state.feedVariant != InstagramFeedVariant.HOME) {
                 0
             } else when {
@@ -882,7 +948,11 @@ private fun InstagramFeedTabContent(
                 item(key = "stories_section", contentType = "stories_tray") {
                     AnimatedContent(
                         targetState = storiesSlotState,
-                        transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                        transitionSpec = {
+                            (fadeIn(AppMotion.DefaultFloatSpec) +
+                                slideInVertically(AppMotion.DefaultIntOffsetSpec) { 16 }) togetherWith
+                                fadeOut(AppMotion.DefaultFloatSpec)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(animationSpec = AppMotion.DefaultIntSizeSpec),
@@ -937,7 +1007,7 @@ private fun InstagramFeedTabContent(
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Stories unavailable",
+                                                text = stringResource(R.string.instagram_stories_unavailable_title),
                                                 color = colors.textPrimary,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -986,7 +1056,11 @@ private fun InstagramFeedTabContent(
             item(key = "feed_body_slot", contentType = "feed_body") {
                 AnimatedContent(
                     targetState = feedBodyState,
-                    transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+                    transitionSpec = {
+                        (fadeIn(AppMotion.DefaultFloatSpec) +
+                            slideInVertically(AppMotion.DefaultIntOffsetSpec) { 24 }) togetherWith
+                            fadeOut(AppMotion.DefaultFloatSpec)
+                    },
                     label = "instagram_feed_body_state",
                     modifier = Modifier.fillMaxWidth()
                 ) { slot ->
@@ -1001,13 +1075,13 @@ private fun InstagramFeedTabContent(
                                 Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 8.dp)) {
                                     InstagramNoticeCard(
                                         title = when (state.feedIssue.kind) {
-                                            InstagramIssueKind.AUTH_REQUIRED -> "Session Expired"
-                                            InstagramIssueKind.CHALLENGE_REQUIRED -> "Verification Required"
-                                            InstagramIssueKind.RATE_LIMITED -> "Rate Limited"
-                                            else -> "Could Not Load Feed"
+                                            InstagramIssueKind.AUTH_REQUIRED -> stringResource(R.string.instagram_session_expired_title)
+                                            InstagramIssueKind.CHALLENGE_REQUIRED -> stringResource(R.string.instagram_verification_required_title)
+                                            InstagramIssueKind.RATE_LIMITED -> stringResource(R.string.instagram_rate_limited_title)
+                                            else -> stringResource(R.string.instagram_feed_load_error_title)
                                         },
                                         subtitle = state.feedIssue.message,
-                                        actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else "Retry",
+                                        actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
                                         onAction = if (needsAuth) onReAuth else onRefresh,
                                         colors = colors
                                     )
@@ -1026,7 +1100,7 @@ private fun InstagramFeedTabContent(
                                     InstagramNoticeCard(
                                         title = stringResource(R.string.instagram_feed_empty_title),
                                         subtitle = emptyHint,
-                                        actionLabel = "Refresh",
+                                        actionLabel = stringResource(R.string.instagram_common_refresh),
                                         onAction = onRefresh,
                                         colors = colors,
                                         useInstagramIcon = true
@@ -1074,16 +1148,7 @@ private fun InstagramFeedTabContent(
 
             if (state.isFeedLoadingMore) {
                 item(key = "feed_loading_more", contentType = "footer") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = accent,
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.4.dp
-                        )
-                    }
+                    InstagramFeedSkeleton(cardCount = 1)
                 }
             } else if (state.feedPosts.isNotEmpty() && state.feedIssue.kind != InstagramIssueKind.NONE) {
                 item(key = "feed_pagination_error", contentType = "footer") {
@@ -1100,7 +1165,7 @@ private fun InstagramFeedTabContent(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = state.feedIssue.message.ifBlank { "Could not load more posts." },
+                                    text = state.feedIssue.message.ifBlank { stringResource(R.string.instagram_load_more_error) },
                                     color = colors.textSecondary,
                                     fontSize = 12.5.sp,
                                     modifier = Modifier.weight(1f)
@@ -1150,6 +1215,7 @@ private fun InstagramFeedTabContent(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1220,7 +1286,11 @@ private fun InstagramSavedTabContent(
         val placeholderGridState = rememberLazyGridState()
         AnimatedContent(
             targetState = savedContentState,
-            transitionSpec = AppMotion.horizontalStateTransitionSpec(),
+            transitionSpec = {
+                (fadeIn(AppMotion.DefaultFloatSpec) +
+                    slideInVertically(AppMotion.DefaultIntOffsetSpec) { 24 }) togetherWith
+                    fadeOut(AppMotion.DefaultFloatSpec)
+            },
             label = "instagram_saved_content_state",
             modifier = Modifier.fillMaxSize()
         ) { stateSlot ->
@@ -1245,10 +1315,10 @@ private fun InstagramSavedTabContent(
                             Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 14.dp)) {
                                 InstagramNoticeCard(
                                     title = when (state.savedIssue.kind) {
-                                        InstagramIssueKind.AUTH_REQUIRED -> "Session Expired"
-                                        InstagramIssueKind.CHALLENGE_REQUIRED -> "Verification Required"
-                                        InstagramIssueKind.RATE_LIMITED -> "Rate Limited"
-                                        else -> "Could Not Load Bookmarks"
+                                        InstagramIssueKind.AUTH_REQUIRED -> stringResource(R.string.instagram_session_expired_title)
+                                        InstagramIssueKind.CHALLENGE_REQUIRED -> stringResource(R.string.instagram_verification_required_title)
+                                        InstagramIssueKind.RATE_LIMITED -> stringResource(R.string.instagram_rate_limited_title)
+                                        else -> stringResource(R.string.instagram_bookmarks_load_error_title)
                                     },
                                     subtitle = state.savedIssue.message,
                                     actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
@@ -1269,7 +1339,7 @@ private fun InstagramSavedTabContent(
                                 InstagramNoticeCard(
                                     title = stringResource(R.string.instagram_saved_empty_title),
                                     subtitle = stringResource(R.string.instagram_saved_empty_hint),
-                                    actionLabel = "Refresh",
+                                    actionLabel = stringResource(R.string.instagram_common_refresh),
                                     onAction = onRefresh,
                                     colors = colors,
                                     useInstagramIcon = true
@@ -1298,16 +1368,7 @@ private fun InstagramSavedTabContent(
 
                         if (state.isSavedLoadingMore) {
                             item(key = "saved_loading_more", span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = accent,
-                                        modifier = Modifier.size(24.dp),
-                                        strokeWidth = 2.4.dp
-                                    )
-                                }
+                                InstagramGridLoadMoreSkeleton(tileCount = 3)
                             }
                         } else if (state.savedPosts.isNotEmpty() && state.savedIssue.kind != InstagramIssueKind.NONE) {
                             item(key = "saved_pagination_error", span = { GridItemSpan(maxLineSpan) }) {
@@ -1324,7 +1385,7 @@ private fun InstagramSavedTabContent(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             Text(
-                                                text = state.savedIssue.message.ifBlank { "Could not load more posts." },
+                                                text = state.savedIssue.message.ifBlank { stringResource(R.string.instagram_load_more_error) },
                                                 color = colors.textSecondary,
                                                 fontSize = 12.5.sp,
                                                 lineHeight = 16.sp,
