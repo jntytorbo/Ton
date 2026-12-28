@@ -3,9 +3,12 @@ package com.example.network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -13,31 +16,94 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Unofficial Web-session client for Instagram's internal web JSON/GraphQL/SSR endpoints.
- * Uses throttled sequential requests with the authenticated WebView cookies and User-Agent.
+ * Uses adaptive route memory, fast low-latency API timeouts, bounded concurrency, and
+ * seamless WebView-bridge fallback for edge-blocked endpoints.
  */
 object InstagramClient {
     const val BASE_URL = "https://www.instagram.com"
     const val LOGIN_URL = "https://www.instagram.com/accounts/login/"
     private const val IG_WEB_APP_ID = "936619743392459"
     private const val IG_ASBD_ID = "129477"
-    private const val MIN_REQUEST_INTERVAL_MS = 450L
+    private const val MIN_REQUEST_INTERVAL_MS = 140L
+    private const val MIN_HIGH_PRIORITY_INTERVAL_MS = 60L
+    private const val RATE_LIMIT_BACKOFF_MS = 4_000L
     const val CACHE_TTL_MS = 60L * 60L * 1000L
-    private const val BOOTSTRAP_CACHE_TTL_MS = 15_000L
+    private const val BOOTSTRAP_CACHE_TTL_MS = 5L * 60L * 1000L
     private const val DOC_IDS_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+    private const val ROUTE_COOLDOWN_MS = 10L * 60L * 1000L
+    private const val ROUTE_FAILURE_THRESHOLD = 2
+    private const val MAX_BUNDLE_BYTES = 2 * 1024 * 1024
     private const val DOC_IDS_PREFS_NAME = "ig_doc_ids_cache_v1"
     private const val MAX_BUNDLE_SCAN_COUNT = 4
 
-    private val requestMutex = Mutex()
-    private val highPriorityMutex = Mutex()
+    private val apiHttpClient: OkHttpClient by lazy {
+        NetworkClient.mediaHttpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val bundleHttpClient: OkHttpClient by lazy {
+        NetworkClient.mediaHttpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val apiSemaphore = Semaphore(3)
+    private val highPrioritySemaphore = Semaphore(2)
     private val bootstrapMutex = Mutex()
     private val bundleScanMutex = Mutex()
+    private val throttleLock = Any()
+    private val lastRequestAtMs = AtomicLong(0L)
+    private val lastHighPriorityAtMs = AtomicLong(0L)
     @Volatile
-    private var lastRequestAtMs: Long = 0L
+    private var rateLimitBackoffUntilMs: Long = 0L
+
+    private data class RouteHealth(
+        val consecutiveFailures: Int = 0,
+        val cooldownUntilMs: Long = 0L
+    )
+
+    private val routeHealthMap = ConcurrentHashMap<String, RouteHealth>()
     @Volatile
-    private var lastHighPriorityAtMs: Long = 0L
+    private var preferredSaveRouteUserId: String = ""
+    @Volatile
+    private var preferredSaveRouteKey: String = ""
+
+    private fun routeMapKey(route: String, dsUserId: String): String = "${dsUserId.ifBlank { "_" }}::$route"
+
+    private fun shouldSkipRoute(route: String, dsUserId: String): Boolean {
+        val h = routeHealthMap[routeMapKey(route, dsUserId)] ?: return false
+        return h.cooldownUntilMs > System.currentTimeMillis()
+    }
+
+    private fun recordRouteFailure(route: String, dsUserId: String, immediateCooldown: Boolean = false) {
+        val key = routeMapKey(route, dsUserId)
+        val now = System.currentTimeMillis()
+        routeHealthMap.compute(key) { _, prev ->
+            val fails = (prev?.consecutiveFailures ?: 0) + 1
+            val cooldown = if (immediateCooldown || fails >= ROUTE_FAILURE_THRESHOLD) {
+                now + ROUTE_COOLDOWN_MS
+            } else {
+                prev?.cooldownUntilMs ?: 0L
+            }
+            RouteHealth(consecutiveFailures = fails, cooldownUntilMs = cooldown)
+        }
+    }
+
+    private fun recordRouteSuccess(route: String, dsUserId: String) {
+        routeHealthMap.remove(routeMapKey(route, dsUserId))
+    }
 
     private val fallbackDeviceId: String by lazy { UUID.randomUUID().toString() }
     private val clientSessionId: String by lazy { UUID.randomUUID().toString() }
@@ -58,7 +124,7 @@ object InstagramClient {
     private var cachedBridgeStoriesUserId: String = ""
     @Volatile
     private var cachedBridgeStoriesAtMs: Long = 0L
-    private val bridgePageSeq = java.util.concurrent.atomic.AtomicLong(1L)
+    private val bridgePageSeq = AtomicLong(1L)
 
     private val emptyFormBody = "".toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
@@ -76,11 +142,11 @@ object InstagramClient {
 
     fun purgeCacheIfExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!isCacheExpired(nowMs)) return false
-        clearCache(clearDocIds = false)
+        clearCache(clearDocIds = false, destroyBridge = false)
         return true
     }
 
-    fun clearCache(clearDocIds: Boolean = true) {
+    fun clearCache(clearDocIds: Boolean = true, destroyBridge: Boolean = true) {
         cachedBootstrapUserId = ""
         cachedBootstrap = null
         if (clearDocIds) {
@@ -89,12 +155,18 @@ object InstagramClient {
             cachedDocIdsUserId = ""
             docIdsLoadedFromDisk = false
             clearPersistedDocIds()
+            routeHealthMap.clear()
+            preferredSaveRouteUserId = ""
+            preferredSaveRouteKey = ""
         }
         cachedBridgeStories = null
         cachedBridgeStoriesUserId = ""
         cachedBridgeStoriesAtMs = 0L
         lastCacheUpdatedAtMs = 0L
-        InstagramWebBridge.destroy()
+        rateLimitBackoffUntilMs = 0L
+        if (destroyBridge) {
+            InstagramWebBridge.destroy()
+        }
     }
 
     internal fun getCachedBridgeStories(dsUserId: String): List<InstagramStoryReel>? {
@@ -128,19 +200,33 @@ object InstagramClient {
         return parseHttpResponse(res.status, res.body, res.url)
     }
 
-    private suspend fun bridgeGetJson(url: String, session: InstagramSession): InstagramApiResult<JSONObject>? {
+    private suspend fun bridgeGetJson(
+        url: String,
+        session: InstagramSession,
+        referer: String = ""
+    ): InstagramApiResult<JSONObject>? {
         val ctx = InstagramSessionStore.getAppContext() ?: return null
-        val res = InstagramWebBridge.sameOriginFetch(ctx, session, url, method = "GET")
+        val res = InstagramWebBridge.sameOriginFetch(ctx, session, url, method = "GET", referer = referer)
         return parseBridgeJsonResult(res)
     }
 
     private suspend fun bridgePostJson(
         url: String,
         session: InstagramSession,
-        formBody: String? = null
+        formBody: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        referer: String = ""
     ): InstagramApiResult<JSONObject>? {
         val ctx = InstagramSessionStore.getAppContext() ?: return null
-        val res = InstagramWebBridge.sameOriginFetch(ctx, session, url, method = "POST", formBody = formBody)
+        val res = InstagramWebBridge.sameOriginFetch(
+            ctx,
+            session,
+            url,
+            method = "POST",
+            formBody = formBody,
+            extraHeaders = extraHeaders,
+            referer = referer
+        )
         return parseBridgeJsonResult(res)
     }
 
@@ -222,9 +308,24 @@ object InstagramClient {
         return merged
     }
 
-    private fun invalidateDocIdIfQueryError(dsUserId: String, message: String, isFeed: Boolean = false, isProfilePosts: Boolean = false, isProfilePage: Boolean = false) {
+    private fun invalidateDocIdIfQueryError(
+        dsUserId: String,
+        message: String,
+        isFeed: Boolean = false,
+        isProfilePosts: Boolean = false,
+        isProfilePage: Boolean = false
+    ) {
         val lower = message.lowercase(Locale.US)
-        if (lower.contains("persisted") || lower.contains("doc_id") || lower.contains("query") || lower.contains("invalid")) {
+        val isPersistedQueryError = lower.contains("persisted query") ||
+            lower.contains("persisted_query") ||
+            lower.contains("persistedquery") ||
+            lower.contains("unknown query") ||
+            lower.contains("query not found") ||
+            lower.contains("invalid doc_id") ||
+            lower.contains("doc_id") ||
+            lower.contains("queryid") ||
+            lower.contains("query_id")
+        if (isPersistedQueryError) {
             val cur = getCachedDocIds(dsUserId)
             val updated = cur.copy(
                 feedTimeline = if (isFeed) "" else cur.feedTimeline,
@@ -276,9 +377,14 @@ object InstagramClient {
                             .header("Referer", "$BASE_URL/")
                             .get()
                             .build()
-                        NetworkClient.mediaHttpClient.newCall(req).execute().use { resp ->
+                        bundleHttpClient.newCall(req).execute().use { resp ->
                             if (resp.code !in 200..299) return@use null
-                            val js = resp.body?.string().orEmpty()
+                            val contentLen = resp.body?.contentLength() ?: -1L
+                            if (contentLen > MAX_BUNDLE_BYTES) return@use null
+                            val source = resp.body?.source() ?: return@use null
+                            source.request(MAX_BUNDLE_BYTES.toLong())
+                            val readLen = minOf(source.buffer.size, MAX_BUNDLE_BYTES.toLong())
+                            val js = source.buffer.snapshot(readLen.toInt()).utf8()
                             if (js.contains("PolarisFeedTimeline") ||
                                 js.contains("PolarisProfilePosts") ||
                                 js.contains("PolarisProfilePageContent") ||
@@ -320,11 +426,11 @@ object InstagramClient {
         var enrichedSession = session
 
         suspend fun trackedGet(url: String): InstagramApiResult<JSONObject> = withContext(Dispatchers.IO) {
-            requestMutex.withLock {
+            apiSemaphore.withPermit {
                 throttleIfNeeded()
                 runCatching {
                     val request = buildAuthenticatedRequest(url, enrichedSession, "$BASE_URL/", isPost = false).get().build()
-                    NetworkClient.mediaHttpClient.newCall(request).execute().use { response ->
+                    apiHttpClient.newCall(request).execute().use { response ->
                         enrichedSession = InstagramSessionStore.applyMetadataToSession(
                             base = enrichedSession,
                             setCookieHeaders = response.headers("Set-Cookie"),
@@ -449,10 +555,10 @@ object InstagramClient {
 
     private const val GQL_CURSOR_PREFIX = "gql:"
     private const val WB_CURSOR_PREFIX = "wb:"
-    private const val BRIDGE_STORIES_CACHE_TTL_MS = 20_000L
+    private const val BRIDGE_STORIES_CACHE_TTL_MS = 3L * 60L * 1000L
     private const val INITIAL_FEED_TARGET_POSTS = 10
-    private const val MAX_INITIAL_AUTO_PAGES = 3
-    private const val MAX_EMPTY_SKIP_PAGES = 2
+    private const val MAX_INITIAL_AUTO_PAGES = 2
+    private const val MAX_EMPTY_SKIP_PAGES = 1
 
     suspend fun fetchTimelineFeed(
         session: InstagramSession,
@@ -650,9 +756,10 @@ object InstagramClient {
         val rawCursor = if (isGqlCursor) maxId?.removePrefix(GQL_CURSOR_PREFIX) else maxId
         val deviceId = activeSession.igDid.ifBlank { fallbackDeviceId }
 
-        // If cursor came from GraphQL, go straight to GraphQL pagination instead of hitting REST with a wrong cursor
+        // If cursor came from GraphQL or REST timeline is cooling down, skip dead REST endpoint
         var restRes: InstagramApiResult<JSONObject>? = null
-        if (!isGqlCursor) {
+        val skipRestTimeline = isGqlCursor || shouldSkipRoute("REST_TIMELINE", activeSession.dsUserId)
+        if (!skipRestTimeline) {
             val postUrl = "$BASE_URL/api/v1/feed/timeline/"
             val reason = if (rawCursor.isNullOrBlank()) "cold_start_fetch" else "pagination"
             val tzOffsetSeconds = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
@@ -680,14 +787,19 @@ object InstagramClient {
                 postRes is InstagramApiResult.ChallengeRequired ||
                 postRes is InstagramApiResult.RateLimited
             ) {
+                if (postRes is InstagramApiResult.RateLimited) triggerRateLimitBackoff()
                 return postRes
             }
 
             if (postRes is InstagramApiResult.Success) {
                 val page = InstagramWebParser.extractFeedPageFromJson(postRes.data)
                 if (page.items.isNotEmpty() || (!rawCursor.isNullOrBlank() && page.moreAvailable && !page.nextMaxId.isNullOrBlank())) {
+                    recordRouteSuccess("REST_TIMELINE", activeSession.dsUserId)
                     return InstagramApiResult.Success(page)
                 }
+                recordRouteFailure("REST_TIMELINE", activeSession.dsUserId)
+            } else if (postRes is InstagramApiResult.Error) {
+                recordRouteFailure("REST_TIMELINE", activeSession.dsUserId)
             }
         }
 
@@ -696,25 +808,46 @@ object InstagramClient {
         val cachedBoot = getFreshBootstrap(activeSession.dsUserId)
         var lastGqlError: InstagramApiResult.Error? = null
 
-        // Fast path for GraphQL pagination when doc_id is already cached (avoids refetching HTML every 15s)
-        if (isGqlCursor && !rawCursor.isNullOrBlank() && cachedIdsBefore.hasFeedPagination && activeSession.lsdToken.isNotBlank()) {
-            val fastDocId = cachedIdsBefore.feedPagination.ifBlank { cachedIdsBefore.feedTimeline }
+        // Fast path: if doc_id is already cached, hit GraphQL directly without refetching full HTML!
+        val canUseFastGql = if (rawCursor.isNullOrBlank()) {
+            cachedIdsBefore.feedTimeline.isNotBlank() && activeSession.csrfToken.isNotBlank()
+        } else {
+            isGqlCursor && cachedIdsBefore.hasFeedPagination && activeSession.lsdToken.isNotBlank()
+        }
+        if (canUseFastGql && !shouldSkipRoute("GQL_FEED", activeSession.dsUserId)) {
+            val fastDocId = if (rawCursor.isNullOrBlank()) {
+                cachedIdsBefore.feedTimeline
+            } else {
+                cachedIdsBefore.feedPagination.ifBlank { cachedIdsBefore.feedTimeline }
+            }
             val fastGqlRes = executeFeedGraphQl(activeSession, fastDocId, rawCursor, deviceId)
             when (fastGqlRes) {
                 is InstagramApiResult.AuthRequired,
                 is InstagramApiResult.ChallengeRequired,
-                is InstagramApiResult.RateLimited -> return fastGqlRes
+                is InstagramApiResult.RateLimited -> {
+                    if (fastGqlRes is InstagramApiResult.RateLimited) triggerRateLimitBackoff()
+                    return fastGqlRes
+                }
                 is InstagramApiResult.Success -> {
                     val gqlPage = InstagramWebParser.extractFeedPageFromJson(fastGqlRes.data)
                     if (gqlPage.items.isNotEmpty() || InstagramWebParser.hasRecognizedFeedContainer(fastGqlRes.data)) {
+                        recordRouteSuccess("GQL_FEED", activeSession.dsUserId)
                         return InstagramApiResult.Success(tagGraphQlCursor(gqlPage))
                     }
+                    recordRouteFailure("GQL_FEED", activeSession.dsUserId)
                 }
                 is InstagramApiResult.Error -> {
                     invalidateDocIdIfQueryError(activeSession.dsUserId, fastGqlRes.message, isFeed = true)
+                    recordRouteFailure("GQL_FEED", activeSession.dsUserId)
                     lastGqlError = fastGqlRes
                 }
             }
+        }
+
+        if (shouldSkipRoute("GQL_FEED", activeSession.dsUserId) && cachedBoot == null) {
+            return lastGqlError
+                ?: (restRes as? InstagramApiResult.Error)
+                ?: InstagramApiResult.Error("Using Web engine for feed.")
         }
 
         val needForceRefresh = cachedBoot == null ||
@@ -829,38 +962,76 @@ object InstagramClient {
         val activeSession = ensureWebSessionReady(session)
 
         val primaryUrl = "$BASE_URL/api/v1/feed/reels_tray/"
-        val firstRes = executeJsonGet(primaryUrl, activeSession)
-        if (firstRes is InstagramApiResult.AuthRequired ||
-            firstRes is InstagramApiResult.ChallengeRequired ||
-            firstRes is InstagramApiResult.RateLimited
-        ) {
-            return firstRes
-        }
-        if (firstRes is InstagramApiResult.Success) {
-            val reels = InstagramWebParser.extractStoryReels(firstRes.data)
-            if (reels.isNotEmpty()) {
-                return InstagramApiResult.Success(sortStoryReels(reels))
+        var firstRes: InstagramApiResult<JSONObject>? = null
+        var secondRes: InstagramApiResult<JSONObject>? = null
+        if (!shouldSkipRoute("REST_STORIES", activeSession.dsUserId)) {
+            val res1 = executeJsonGet(primaryUrl, activeSession)
+            firstRes = res1
+            if (res1 is InstagramApiResult.AuthRequired ||
+                res1 is InstagramApiResult.ChallengeRequired ||
+                res1 is InstagramApiResult.RateLimited
+            ) {
+                if (res1 is InstagramApiResult.RateLimited) triggerRateLimitBackoff()
+                return res1
             }
+            if (res1 is InstagramApiResult.Success) {
+                val reels = InstagramWebParser.extractStoryReels(res1.data)
+                if (reels.isNotEmpty()) {
+                    recordRouteSuccess("REST_STORIES", activeSession.dsUserId)
+                    return InstagramApiResult.Success(sortStoryReels(reels))
+                }
+                recordRouteFailure("REST_STORIES", activeSession.dsUserId)
+            } else if (res1 is InstagramApiResult.Error) {
+                recordRouteFailure("REST_STORIES", activeSession.dsUserId)
+            }
+        }
+
+        // Fast return from recently captured WebView bridge stories before doing heavy HTML/GraphQL fallbacks
+        getCachedBridgeStories(activeSession.dsUserId)?.let { cached ->
+            return InstagramApiResult.Success(cached)
         }
 
         val latestSession = InstagramSessionStore.session.value
             .takeIf { it.isLoggedIn && it.sessionId == activeSession.sessionId } ?: activeSession
-        val secondRes = executeJsonGet("$BASE_URL/api/v1/feed/reels_tray/?reason=pull_to_refresh", latestSession)
-        if (secondRes is InstagramApiResult.AuthRequired ||
-            secondRes is InstagramApiResult.ChallengeRequired ||
-            secondRes is InstagramApiResult.RateLimited
-        ) {
-            return secondRes
-        }
-        if (secondRes is InstagramApiResult.Success) {
-            val reels = InstagramWebParser.extractStoryReels(secondRes.data)
-            if (reels.isNotEmpty()) {
-                return InstagramApiResult.Success(sortStoryReels(reels))
+
+        if (!shouldSkipRoute("REST_STORIES", activeSession.dsUserId)) {
+            val res2 = executeJsonGet("$BASE_URL/api/v1/feed/reels_tray/?reason=pull_to_refresh", latestSession)
+            secondRes = res2
+            if (res2 is InstagramApiResult.AuthRequired ||
+                res2 is InstagramApiResult.ChallengeRequired ||
+                res2 is InstagramApiResult.RateLimited
+            ) {
+                if (res2 is InstagramApiResult.RateLimited) triggerRateLimitBackoff()
+                return res2
+            }
+            if (res2 is InstagramApiResult.Success) {
+                val reels = InstagramWebParser.extractStoryReels(res2.data)
+                if (reels.isNotEmpty()) {
+                    recordRouteSuccess("REST_STORIES", activeSession.dsUserId)
+                    return InstagramApiResult.Success(sortStoryReels(reels))
+                }
             }
         }
 
-        // Web SSR Relay + GraphQL fallback
-        when (val bootstrapResult = fetchHomePageBootstrap(latestSession, forceRefresh = getFreshBootstrap(latestSession.dsUserId) == null)) {
+        // Web SSR Relay + GraphQL fallback (reuse cached bootstrap if available)
+        val freshBoot = getFreshBootstrap(latestSession.dsUserId)
+        val cachedDocId = getCachedDocIds(latestSession.dsUserId).storiesTray
+        if (freshBoot == null && cachedDocId.isNotBlank() && latestSession.csrfToken.isNotBlank()) {
+            val gqlRes = executeGraphQlPost(
+                session = latestSession,
+                docId = cachedDocId,
+                friendlyName = "PolarisStoriesV3TrayContainerQuery",
+                variablesJson = """{"data":{"is_following_feed":false}}"""
+            )
+            if (gqlRes is InstagramApiResult.Success) {
+                val reels = InstagramWebParser.extractStoryReels(gqlRes.data)
+                if (reels.isNotEmpty() || InstagramWebParser.hasRecognizedStoryTrayContainer(gqlRes.data)) {
+                    return InstagramApiResult.Success(sortStoryReels(reels))
+                }
+            }
+        }
+
+        when (val bootstrapResult = fetchHomePageBootstrap(latestSession, forceRefresh = false)) {
             is BootstrapFetchResult.AuthRequired -> return InstagramApiResult.AuthRequired(bootstrapResult.message)
             is BootstrapFetchResult.ChallengeRequired -> return InstagramApiResult.ChallengeRequired(challengeUrl = bootstrapResult.challengeUrl)
             is BootstrapFetchResult.RateLimited -> return InstagramApiResult.RateLimited(bootstrapResult.message)
@@ -1297,61 +1468,81 @@ object InstagramClient {
             val encodedName = URLEncoder.encode(lookupName, "UTF-8")
             val profileReferer = "$BASE_URL/$lookupName/"
 
-            // 1) Primary web_profile_info endpoint
-            val webUrl = "$BASE_URL/api/v1/users/web_profile_info/?username=$encodedName"
-            when (val res = executeJsonGet(webUrl, activeSession, referer = profileReferer)) {
-                is InstagramApiResult.ChallengeRequired -> return res
-                is InstagramApiResult.AuthRequired -> lastAuthIssue = res
-                is InstagramApiResult.RateLimited -> lastRateLimitIssue = res
-                is InstagramApiResult.Error -> lastError = res
-                is InstagramApiResult.Success -> {
-                    val userObj = res.data.optJSONObject("data")?.optJSONObject("user")
-                    if (userObj != null) {
-                        val user = InstagramWebParser.parseGraphUser(userObj)
-                        val timeline = userObj.optJSONObject("edge_owner_to_timeline_media")
-                        val edges = timeline?.optJSONArray("edges")
-                        val posts = mutableListOf<InstagramPost>()
-                        if (edges != null) {
-                            for (i in 0 until edges.length()) {
-                                val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
-                                InstagramWebParser.parseGraphNodePost(node, user)?.let(posts::add)
+            // 1) Primary web_profile_info endpoint (skipped while cooling down after edge WAF failures)
+            if (!shouldSkipRoute("REST_WEB_PROFILE", activeSession.dsUserId)) {
+                val webUrl = "$BASE_URL/api/v1/users/web_profile_info/?username=$encodedName"
+                when (val res = executeJsonGet(webUrl, activeSession, referer = profileReferer)) {
+                    is InstagramApiResult.ChallengeRequired -> return res
+                    is InstagramApiResult.AuthRequired -> lastAuthIssue = res
+                    is InstagramApiResult.RateLimited -> {
+                        triggerRateLimitBackoff()
+                        lastRateLimitIssue = res
+                    }
+                    is InstagramApiResult.Error -> {
+                        recordRouteFailure("REST_WEB_PROFILE", activeSession.dsUserId)
+                        lastError = res
+                    }
+                    is InstagramApiResult.Success -> {
+                        val userObj = res.data.optJSONObject("data")?.optJSONObject("user")
+                        if (userObj != null) {
+                            recordRouteSuccess("REST_WEB_PROFILE", activeSession.dsUserId)
+                            val user = InstagramWebParser.parseGraphUser(userObj)
+                            val timeline = userObj.optJSONObject("edge_owner_to_timeline_media")
+                            val edges = timeline?.optJSONArray("edges")
+                            val posts = mutableListOf<InstagramPost>()
+                            if (edges != null) {
+                                for (i in 0 until edges.length()) {
+                                    val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
+                                    InstagramWebParser.parseGraphNodePost(node, user)?.let(posts::add)
+                                }
                             }
-                        }
-                        val pageInfo = timeline?.optJSONObject("page_info")
-                        val hasNext = pageInfo?.optBoolean("has_next_page", false) == true
-                        val endCursor = pageInfo?.optString("end_cursor")?.takeIf { it.isNotBlank() && it != "null" }
+                            val pageInfo = timeline?.optJSONObject("page_info")
+                            val hasNext = pageInfo?.optBoolean("has_next_page", false) == true
+                            val endCursor = pageInfo?.optString("end_cursor")?.takeIf { it.isNotBlank() && it != "null" }
 
-                        if (posts.isEmpty() && canViewPosts(user) && (!user.countsKnown || user.postCount > 0)) {
-                            return InstagramApiResult.Success(buildPayloadFromUser(user))
-                        }
+                            if (posts.isEmpty() && canViewPosts(user) && (!user.countsKnown || user.postCount > 0)) {
+                                return InstagramApiResult.Success(buildPayloadFromUser(user))
+                            }
 
-                        val taggedCursor = endCursor?.let { if (it.startsWith(GQL_CURSOR_PREFIX)) it else "$GQL_CURSOR_PREFIX$it" }
-                        return InstagramApiResult.Success(
-                            InstagramProfilePayload(
-                                user = user,
-                                posts = posts.distinctBy { it.id },
-                                nextMaxId = if (hasNext) taggedCursor else null,
-                                moreAvailable = hasNext && taggedCursor != null
+                            val taggedCursor = endCursor?.let { if (it.startsWith(GQL_CURSOR_PREFIX)) it else "$GQL_CURSOR_PREFIX$it" }
+                            return InstagramApiResult.Success(
+                                InstagramProfilePayload(
+                                    user = user,
+                                    posts = posts.distinctBy { it.id },
+                                    nextMaxId = if (hasNext) taggedCursor else null,
+                                    moreAvailable = hasNext && taggedCursor != null
+                                )
                             )
-                        )
-                    } else {
-                        lastError = InstagramApiResult.Error("Account @$lookupName was not found.")
+                        } else {
+                            recordRouteFailure("REST_WEB_PROFILE", activeSession.dsUserId)
+                            lastError = InstagramApiResult.Error("Account @$lookupName was not found.")
+                        }
                     }
                 }
             }
 
             // 2) Fallback: REST v1 usernameinfo endpoint
-            val usernameInfoUrl = "$BASE_URL/api/v1/users/$encodedName/usernameinfo/"
-            when (val infoRes = executeJsonGet(usernameInfoUrl, activeSession, referer = profileReferer)) {
-                is InstagramApiResult.ChallengeRequired -> return infoRes
-                is InstagramApiResult.AuthRequired -> lastAuthIssue = infoRes
-                is InstagramApiResult.RateLimited -> lastRateLimitIssue = infoRes
-                is InstagramApiResult.Error -> if (lastError == null) lastError = infoRes
-                is InstagramApiResult.Success -> {
-                    val userObj = infoRes.data.optJSONObject("user")
-                    if (userObj != null) {
-                        val user = InstagramWebParser.parseUser(userObj)
-                        return InstagramApiResult.Success(buildPayloadFromUser(user))
+            if (!shouldSkipRoute("REST_USERNAME_INFO", activeSession.dsUserId)) {
+                val usernameInfoUrl = "$BASE_URL/api/v1/users/$encodedName/usernameinfo/"
+                when (val infoRes = executeJsonGet(usernameInfoUrl, activeSession, referer = profileReferer)) {
+                    is InstagramApiResult.ChallengeRequired -> return infoRes
+                    is InstagramApiResult.AuthRequired -> lastAuthIssue = infoRes
+                    is InstagramApiResult.RateLimited -> {
+                        triggerRateLimitBackoff()
+                        lastRateLimitIssue = infoRes
+                    }
+                    is InstagramApiResult.Error -> {
+                        recordRouteFailure("REST_USERNAME_INFO", activeSession.dsUserId)
+                        if (lastError == null) lastError = infoRes
+                    }
+                    is InstagramApiResult.Success -> {
+                        val userObj = infoRes.data.optJSONObject("user")
+                        if (userObj != null) {
+                            recordRouteSuccess("REST_USERNAME_INFO", activeSession.dsUserId)
+                            val user = InstagramWebParser.parseUser(userObj)
+                            return InstagramApiResult.Success(buildPayloadFromUser(user))
+                        }
+                        recordRouteFailure("REST_USERNAME_INFO", activeSession.dsUserId)
                     }
                 }
             }
@@ -1758,44 +1949,147 @@ object InstagramClient {
         return res as InstagramApiResult.Error
     }
 
+    private fun shortcodeToMediaId(shortcode: String): String? {
+        val clean = shortcode.trim()
+        if (clean.length < 5) return null
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        var id = java.math.BigInteger.ZERO
+        val base = java.math.BigInteger.valueOf(64)
+        for (ch in clean) {
+            val idx = alphabet.indexOf(ch)
+            if (idx < 0) return null
+            id = id.multiply(base).add(java.math.BigInteger.valueOf(idx.toLong()))
+        }
+        return if (id > java.math.BigInteger.ZERO) id.toString() else null
+    }
+
+    private fun isSaveResponseSuccess(json: JSONObject): Boolean {
+        val status = json.optString("status").trim().lowercase(Locale.US)
+        if (status == "ok") return true
+        if (status == "fail" || json.optBoolean("spam", false)) return false
+        val msg = json.optString("message").lowercase(Locale.US)
+        if (msg.contains("error") || msg.contains("fail") || msg.contains("unable") || msg.contains("not found")) {
+            return false
+        }
+        if (json.has("saved") || json.has("has_viewer_saved") || json.has("viewer_has_saved")) {
+            return true
+        }
+        val dataObj = json.optJSONObject("data")
+        if (dataObj != null && (dataObj.has("save_media") || dataObj.has("unsave_media") || dataObj.has("xdt_save_media"))) {
+            return true
+        }
+        return status.isBlank() && msg.isBlank() && json.length() > 0
+    }
+
     suspend fun toggleSavePost(
         session: InstagramSession,
         mediaId: String,
-        shouldSave: Boolean
+        shouldSave: Boolean,
+        shortcode: String = ""
     ): InstagramApiResult<Boolean> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
-        val numericId = mediaId.substringBefore('_').trim()
+        val rawNumeric = mediaId.substringBefore('_').trim()
+        val numericId = when {
+            rawNumeric.isNotBlank() && rawNumeric.all { it.isDigit() } -> rawNumeric
+            shortcode.isNotBlank() -> shortcodeToMediaId(shortcode).orEmpty()
+            else -> ""
+        }
         if (numericId.isBlank()) return InstagramApiResult.Error("Invalid post ID.")
+
         val activeSession = ensureWebSessionReady(session)
         val action = if (shouldSave) "save" else "unsave"
-        val candidateUrls = listOf(
-            "$BASE_URL/api/v1/web/save/$numericId/$action/",
-            "$BASE_URL/api/v1/media/$numericId/$action/"
+        val cleanCode = shortcode.trim()
+        val referer = if (cleanCode.isNotBlank()) "$BASE_URL/p/$cleanCode/" else "$BASE_URL/"
+        val formBodyStr = "module_name=feed_timeline"
+        val requestBody = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
+
+        data class SaveAttempt(
+            val key: String,
+            val url: String,
+            val useBridge: Boolean,
+            val formBody: String?
         )
-        var lastError: InstagramApiResult<org.json.JSONObject>? = null
-        for (url in candidateUrls) {
-            val rawRes = executeJsonPost(url, activeSession, highPriority = true)
-            val effectiveRes = if (rawRes is InstagramApiResult.Error) {
-                bridgePostJson(url, activeSession) ?: rawRes
+
+        val defaultOrder = listOf(
+            SaveAttempt("WEB_API_OKHTTP", "$BASE_URL/api/v1/web/save/$numericId/$action/", false, formBodyStr),
+            SaveAttempt("WEB_API_BRIDGE", "$BASE_URL/api/v1/web/save/$numericId/$action/", true, formBodyStr),
+            SaveAttempt("LEGACY_WEB_BRIDGE", "$BASE_URL/web/save/$numericId/$action/", true, ""),
+            SaveAttempt("MEDIA_OKHTTP", "$BASE_URL/api/v1/media/$numericId/$action/", false, formBodyStr),
+            SaveAttempt("MEDIA_BRIDGE", "$BASE_URL/api/v1/media/$numericId/$action/", true, formBodyStr)
+        )
+
+        val preferred = if (preferredSaveRouteUserId == activeSession.dsUserId) preferredSaveRouteKey else ""
+        val attempts = if (preferred.isNotBlank()) {
+            val top = defaultOrder.filter { it.key == preferred }
+            val rest = defaultOrder.filter { it.key != preferred }
+            top + rest
+        } else {
+            defaultOrder
+        }
+
+        var lastError: InstagramApiResult.Error? = null
+        var authIssueFromBridge: InstagramApiResult.AuthRequired? = null
+        var challengeIssue: InstagramApiResult.ChallengeRequired? = null
+        var rateLimitIssue: InstagramApiResult.RateLimited? = null
+
+        for (attempt in attempts) {
+            val bodyToSend = if (attempt.formBody.isNullOrEmpty()) emptyFormBody else requestBody
+            val res: InstagramApiResult<JSONObject>? = if (attempt.useBridge) {
+                bridgePostJson(
+                    url = attempt.url,
+                    session = activeSession,
+                    formBody = attempt.formBody,
+                    referer = referer
+                )
             } else {
-                rawRes
+                executeJsonPost(
+                    url = attempt.url,
+                    session = activeSession,
+                    referer = referer,
+                    body = bodyToSend,
+                    highPriority = true
+                )
             }
-            when (effectiveRes) {
+            when (res) {
                 is InstagramApiResult.Success -> {
-                    val ok = effectiveRes.data.optString("status").equals("ok", ignoreCase = true)
-                    if (ok) return InstagramApiResult.Success(shouldSave)
-                    lastError = InstagramApiResult.Error("Could not update bookmark on Instagram.")
+                    if (isSaveResponseSuccess(res.data)) {
+                        preferredSaveRouteUserId = activeSession.dsUserId
+                        preferredSaveRouteKey = attempt.key
+                        return InstagramApiResult.Success(shouldSave)
+                    }
+                    lastError = InstagramApiResult.Error(
+                        res.data.optString("message").ifBlank { "Could not update bookmark on Instagram." }
+                    )
                 }
-                is InstagramApiResult.AuthRequired -> return effectiveRes
-                is InstagramApiResult.ChallengeRequired -> return effectiveRes
-                is InstagramApiResult.RateLimited -> return effectiveRes
+                is InstagramApiResult.ChallengeRequired -> {
+                    challengeIssue = res
+                    if (attempt.useBridge) return res
+                }
+                is InstagramApiResult.RateLimited -> {
+                    triggerRateLimitBackoff()
+                    rateLimitIssue = res
+                    return res
+                }
+                is InstagramApiResult.AuthRequired -> {
+                    // OkHttp POSTs frequently receive HTTP 403 due to stale/edge CSRF mismatches;
+                    // always allow the live Same-Origin Chromium WebView fetch to run before giving up!
+                    if (attempt.useBridge) {
+                        authIssueFromBridge = res
+                    } else {
+                        lastError = InstagramApiResult.Error(res.message)
+                    }
+                }
                 is InstagramApiResult.Error -> {
-                    lastError = effectiveRes
+                    lastError = res
                 }
+                null -> Unit
             }
         }
-        return (lastError as? InstagramApiResult.Error)
-            ?: InstagramApiResult.Error("Could not update bookmark on Instagram.")
+
+        if (challengeIssue != null) return challengeIssue
+        if (rateLimitIssue != null) return rateLimitIssue
+        if (authIssueFromBridge != null) return authIssueFromBridge
+        return lastError ?: InstagramApiResult.Error("Could not update bookmark on Instagram.")
     }
 
     enum class ProfileInputValidation { VALID, EMPTY, MEDIA_URL, INVALID_CHARS }
@@ -1853,32 +2147,22 @@ object InstagramClient {
     }
 
     private suspend fun ensureWebSessionReady(session: InstagramSession): InstagramSession {
-        if (session.csrfToken.isNotBlank() &&
-            session.wwwClaim.isNotBlank() &&
-            session.ajaxRolloutHash.isNotBlank()
-        ) {
+        if (session.csrfToken.isNotBlank()) {
             return session
         }
 
-        if (session.csrfToken.isBlank() || session.wwwClaim.isBlank()) {
-            executeJsonGet("$BASE_URL/api/v1/accounts/current_user/?edit=true", session)
-        }
-
-        val afterCurrent = InstagramSessionStore.session.value
+        val latest = InstagramSessionStore.session.value
             .takeIf { it.isLoggedIn && it.sessionId == session.sessionId } ?: session
-
-        if (afterCurrent.csrfToken.isNotBlank() &&
-            afterCurrent.wwwClaim.isNotBlank() &&
-            afterCurrent.ajaxRolloutHash.isNotBlank()
-        ) {
-            return afterCurrent
+        if (latest.csrfToken.isNotBlank()) {
+            return latest
         }
 
-        return when (val boot = fetchHomePageBootstrap(afterCurrent, forceRefresh = false)) {
+        return when (val boot = fetchHomePageBootstrap(latest, forceRefresh = false)) {
             is BootstrapFetchResult.Ready -> boot.session
             else -> {
-                val latest = InstagramSessionStore.session.value
-                if (latest.isLoggedIn && latest.sessionId == session.sessionId) latest else afterCurrent
+                val afterBoot = InstagramSessionStore.session.value
+                    .takeIf { it.isLoggedIn && it.sessionId == session.sessionId } ?: latest
+                afterBoot
             }
         }
     }
@@ -1905,7 +2189,7 @@ object InstagramClient {
                 throttleIfNeeded()
                 runCatching {
                     val req = buildDocumentRequest("$BASE_URL/", session).get().build()
-                    NetworkClient.mediaHttpClient.newCall(req).execute().use { response ->
+                    apiHttpClient.newCall(req).execute().use { response ->
                         val finalUrl = response.request.url.toString()
                         val setCookies = response.headers("Set-Cookie")
                         val claimHeader = response.header("x-ig-set-www-claim")
@@ -1974,11 +2258,11 @@ object InstagramClient {
         url: String,
         session: InstagramSession
     ): InstagramApiResult<String> = withContext(Dispatchers.IO) {
-        requestMutex.withLock {
+        apiSemaphore.withPermit {
             throttleIfNeeded()
             runCatching {
                 val req = buildDocumentRequest(url, session).get().build()
-                NetworkClient.mediaHttpClient.newCall(req).execute().use { response ->
+                apiHttpClient.newCall(req).execute().use { response ->
                     val finalUrl = response.request.url.toString()
                     InstagramSessionStore.mergeResponseMetadata(
                         setCookieHeaders = response.headers("Set-Cookie"),
@@ -1994,7 +2278,10 @@ object InstagramClient {
                     ) {
                         return@use InstagramApiResult.ChallengeRequired(challengeUrl = finalUrl)
                     }
-                    if (response.code == 429) return@use InstagramApiResult.RateLimited()
+                    if (response.code == 429) {
+                        triggerRateLimitBackoff()
+                        return@use InstagramApiResult.RateLimited()
+                    }
                     if (response.code !in 200..299) {
                         return@use InstagramApiResult.Error("HTTP ${response.code}")
                     }
@@ -2033,7 +2320,7 @@ object InstagramClient {
         }
         val body = formStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
-        suspend fun postTo(endpoint: String): InstagramApiResult<JSONObject> = requestMutex.withLock {
+        suspend fun postTo(endpoint: String): InstagramApiResult<JSONObject> = apiSemaphore.withPermit {
             throttleIfNeeded()
             runCatching {
                 val request = buildAuthenticatedRequest(
@@ -2043,7 +2330,7 @@ object InstagramClient {
                     isPost = true,
                     friendlyName = friendlyName
                 ).post(body).build()
-                NetworkClient.mediaHttpClient.newCall(request).execute().use { response ->
+                apiHttpClient.newCall(request).execute().use { response ->
                     InstagramSessionStore.mergeResponseMetadata(
                         setCookieHeaders = response.headers("Set-Cookie"),
                         wwwClaimHeader = response.header("x-ig-set-www-claim"),
@@ -2055,6 +2342,7 @@ object InstagramClient {
                         response.body?.string().orEmpty(),
                         response.request.url.toString()
                     )
+                    if (parsed is InstagramApiResult.RateLimited) triggerRateLimitBackoff()
                     if (parsed is InstagramApiResult.Success) {
                         val hasData = parsed.data.optJSONObject("data") != null
                         val errorsArr = parsed.data.optJSONArray("errors")
@@ -2089,12 +2377,12 @@ object InstagramClient {
         referer: String = "$BASE_URL/",
         highPriority: Boolean = false
     ): InstagramApiResult<JSONObject> = withContext(Dispatchers.IO) {
-        val mutex = if (highPriority) highPriorityMutex else requestMutex
-        mutex.withLock {
+        val sem = if (highPriority) highPrioritySemaphore else apiSemaphore
+        sem.withPermit {
             if (highPriority) throttleHighPriorityIfNeeded() else throttleIfNeeded()
             runCatching {
                 val request = buildAuthenticatedRequest(url, session, referer, isPost = false).get().build()
-                NetworkClient.mediaHttpClient.newCall(request).execute().use { response ->
+                apiHttpClient.newCall(request).execute().use { response ->
                     InstagramSessionStore.mergeResponseMetadata(
                         setCookieHeaders = response.headers("Set-Cookie"),
                         wwwClaimHeader = response.header("x-ig-set-www-claim"),
@@ -2102,6 +2390,7 @@ object InstagramClient {
                         expectedDsUserId = session.dsUserId
                     )
                     parseHttpResponse(response.code, response.body?.string().orEmpty(), response.request.url.toString())
+                        .also { if (it is InstagramApiResult.RateLimited) triggerRateLimitBackoff() }
                 }
             }.getOrElse { e ->
                 InstagramApiResult.Error(e.message ?: "Network error while contacting Instagram.")
@@ -2116,14 +2405,14 @@ object InstagramClient {
         body: okhttp3.RequestBody = emptyFormBody,
         highPriority: Boolean = false
     ): InstagramApiResult<JSONObject> = withContext(Dispatchers.IO) {
-        val mutex = if (highPriority) highPriorityMutex else requestMutex
-        mutex.withLock {
+        val sem = if (highPriority) highPrioritySemaphore else apiSemaphore
+        sem.withPermit {
             if (highPriority) throttleHighPriorityIfNeeded() else throttleIfNeeded()
             runCatching {
                 val request = buildAuthenticatedRequest(url, session, referer, isPost = true)
                     .post(body)
                     .build()
-                NetworkClient.mediaHttpClient.newCall(request).execute().use { response ->
+                apiHttpClient.newCall(request).execute().use { response ->
                     InstagramSessionStore.mergeResponseMetadata(
                         setCookieHeaders = response.headers("Set-Cookie"),
                         wwwClaimHeader = response.header("x-ig-set-www-claim"),
@@ -2131,6 +2420,7 @@ object InstagramClient {
                         expectedDsUserId = session.dsUserId
                     )
                     parseHttpResponse(response.code, response.body?.string().orEmpty(), response.request.url.toString())
+                        .also { if (it is InstagramApiResult.RateLimited) triggerRateLimitBackoff() }
                 }
             }.getOrElse { e ->
                 InstagramApiResult.Error(e.message ?: "Network error while contacting Instagram.")
@@ -2138,20 +2428,30 @@ object InstagramClient {
         }
     }
 
+    private fun triggerRateLimitBackoff() {
+        rateLimitBackoffUntilMs = maxOf(rateLimitBackoffUntilMs, System.currentTimeMillis() + RATE_LIMIT_BACKOFF_MS)
+    }
+
     private suspend fun throttleIfNeeded() {
-        val elapsed = System.currentTimeMillis() - lastRequestAtMs
-        if (lastRequestAtMs > 0L && elapsed in 0 until MIN_REQUEST_INTERVAL_MS) {
-            delay(MIN_REQUEST_INTERVAL_MS - elapsed)
+        val waitMs = synchronized(throttleLock) {
+            val now = System.currentTimeMillis()
+            val minNextFromInterval = lastRequestAtMs.get() + MIN_REQUEST_INTERVAL_MS
+            val target = maxOf(now, minNextFromInterval, rateLimitBackoffUntilMs)
+            lastRequestAtMs.set(target)
+            (target - now).coerceAtLeast(0L)
         }
-        lastRequestAtMs = System.currentTimeMillis()
+        if (waitMs > 0L) delay(waitMs)
     }
 
     private suspend fun throttleHighPriorityIfNeeded() {
-        val elapsed = System.currentTimeMillis() - lastHighPriorityAtMs
-        if (lastHighPriorityAtMs > 0L && elapsed in 0 until 120L) {
-            delay(120L - elapsed)
+        val waitMs = synchronized(throttleLock) {
+            val now = System.currentTimeMillis()
+            val minNextFromInterval = lastHighPriorityAtMs.get() + MIN_HIGH_PRIORITY_INTERVAL_MS
+            val target = maxOf(now, minNextFromInterval)
+            lastHighPriorityAtMs.set(target)
+            (target - now).coerceAtLeast(0L)
         }
-        lastHighPriorityAtMs = System.currentTimeMillis()
+        if (waitMs > 0L) delay(waitMs)
     }
 
     private fun buildAcceptLanguage(): String {

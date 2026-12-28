@@ -13,17 +13,29 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 /**
@@ -39,20 +51,28 @@ import kotlin.coroutines.resume
 internal object InstagramWebBridge {
     private const val BASE_URL = "https://www.instagram.com"
     private const val JS_BRIDGE_NAME = "__IgWebBridge"
-    private const val IDLE_DESTROY_MS = 3L * 60L * 1000L
+    private const val IDLE_DESTROY_MS = 8L * 60L * 1000L
+    private const val MAX_CAPTURED_PAYLOADS = 32
     private const val DESKTOP_FALLBACK_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val bridgeMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bridgeParseScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val fetchCounter = AtomicInteger(1)
+    private val captureSeq = AtomicLong(0L)
+    private val captureSignals = MutableSharedFlow<Long>(extraBufferCapacity = 64)
 
     @Volatile
     private var webView: WebView? = null
     @Volatile
     private var currentLoadedUserId: String = ""
     @Volatile
+    private var currentLoadedSessionId: String = ""
+    @Volatile
     private var currentPageKind: String = "" // "home", "profile:<username>", "reels:<username>", "other"
+    @Volatile
+    private var currentPageFinishedAtMs: Long = 0L
     @Volatile
     private var idleRunnable: Runnable? = null
 
@@ -62,6 +82,8 @@ internal object InstagramWebBridge {
         val body: String,
         val requestBody: String,
         val friendlyName: String,
+        val parsedJson: JSONObject? = null,
+        val seq: Long = 0L,
         val timestampMs: Long = System.currentTimeMillis()
     )
 
@@ -93,8 +115,20 @@ internal object InstagramWebBridge {
         val error: String? = null
     )
 
-    private val capturedPayloads = CopyOnWriteArrayList<CapturedPayload>()
+    private val capturedPayloads = Collections.synchronizedList(mutableListOf<CapturedPayload>())
     private val pendingFetches = ConcurrentHashMap<String, (SameOriginFetchResult) -> Unit>()
+
+    private fun snapshotPayloads(): List<CapturedPayload> = synchronized(capturedPayloads) {
+        capturedPayloads.toList()
+    }
+
+    private fun snapshotPayloadCount(): Int = synchronized(capturedPayloads) {
+        capturedPayloads.size
+    }
+
+    private fun snapshotPayloadsSince(minSeq: Long): List<CapturedPayload> = synchronized(capturedPayloads) {
+        capturedPayloads.filter { it.seq > minSeq }
+    }
 
     @Volatile
     private var lastFeedScrollCount = 0
@@ -216,7 +250,7 @@ internal object InstagramWebBridge {
       }
     } catch (e) {}
   }
-  setInterval(pauseVideos, 800);
+  setInterval(pauseVideos, 1200);
 
   // Hook window.fetch
   var origFetch = window.fetch;
@@ -332,20 +366,6 @@ internal object InstagramWebBridge {
                 }
             }
 
-            val payload = CapturedPayload(
-                url = url,
-                status = status,
-                body = body,
-                requestBody = reqBody,
-                friendlyName = friendlyName
-            )
-            capturedPayloads.add(payload)
-            if (capturedPayloads.size > 80) {
-                while (capturedPayloads.size > 60) {
-                    runCatching { capturedPayloads.removeAt(0) }
-                }
-            }
-
             val lowerUrl = url.lowercase(Locale.US)
             val lowerFn = friendlyName.lowercase(Locale.US)
             val bodyHasTimeline = body.contains("xdt_api__v1__feed__timeline__connection") ||
@@ -366,7 +386,7 @@ internal object InstagramWebBridge {
                 when {
                     lowerFn.contains("feedtimelinepagination") -> feedPaginationTemplate = tpl
                     lowerFn.contains("feedtimeline") || bodyHasTimeline -> {
-                        if (reqBody.contains("after") && !reqBody.contains("after%22%3Anull")) {
+                        if (hasNonNullAfterCursor(reqBody)) {
                             feedPaginationTemplate = tpl
                         } else {
                             feedTimelineTemplate = tpl
@@ -376,6 +396,28 @@ internal object InstagramWebBridge {
                     bodyHasProfileReels -> profileReelsTemplate = tpl
                 }
             }
+
+            // Parse JSON once on a background thread and signal waiting coroutines immediately
+            bridgeParseScope.launch {
+                val parsedJson = parseJsonBodySafe(body)
+                val seq = captureSeq.incrementAndGet()
+                val payload = CapturedPayload(
+                    url = url,
+                    status = status,
+                    body = body,
+                    requestBody = reqBody,
+                    friendlyName = friendlyName,
+                    parsedJson = parsedJson,
+                    seq = seq
+                )
+                synchronized(capturedPayloads) {
+                    capturedPayloads.add(payload)
+                    while (capturedPayloads.size > MAX_CAPTURED_PAYLOADS) {
+                        capturedPayloads.removeAt(0)
+                    }
+                }
+                captureSignals.tryEmit(seq)
+            }
         }
 
         @JavascriptInterface
@@ -383,6 +425,22 @@ internal object InstagramWebBridge {
             val cb = pendingFetches.remove(requestId) ?: return
             cb(SameOriginFetchResult(status = status, url = url, body = body, error = error))
         }
+    }
+
+    private fun hasNonNullAfterCursor(formBody: String): Boolean {
+        for (pair in formBody.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            if (pair.substring(0, idx) == "variables") {
+                val rawVal = pair.substring(idx + 1)
+                val decoded = runCatching { java.net.URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
+                val obj = runCatching { JSONObject(decoded) }.getOrNull() ?: return false
+                if (!obj.has("after") || obj.isNull("after")) return false
+                val after = obj.optString("after").trim()
+                return after.isNotEmpty() && !after.equals("null", ignoreCase = true)
+            }
+        }
+        return false
     }
 
     fun destroy() {
@@ -395,14 +453,16 @@ internal object InstagramWebBridge {
     }
 
     private fun clearState() {
-        capturedPayloads.clear()
+        synchronized(capturedPayloads) { capturedPayloads.clear() }
         feedTimelineTemplate = null
         feedPaginationTemplate = null
         profilePostsTemplate = null
         profileReelsTemplate = null
         lastCapturedHeaders = emptyMap()
         currentLoadedUserId = ""
+        currentLoadedSessionId = ""
         currentPageKind = ""
+        currentPageFinishedAtMs = 0L
         lastFeedScrollCount = 0
         lastProfileScrollCount = 0
         pendingFetches.values.forEach { cb ->
@@ -416,7 +476,7 @@ internal object InstagramWebBridge {
             idleRunnable?.let { mainHandler.removeCallbacks(it) }
             val r = Runnable {
                 destroyWebViewNow()
-                currentPageKind = ""
+                clearState()
             }
             idleRunnable = r
             mainHandler.postDelayed(r, IDLE_DESTROY_MS)
@@ -447,7 +507,7 @@ internal object InstagramWebBridge {
         )
     }
 
-    private fun syncSessionCookies(session: InstagramSession) {
+    private suspend fun syncSessionCookies(session: InstagramSession) = withContext(Dispatchers.IO) {
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
@@ -474,47 +534,56 @@ internal object InstagramWebBridge {
         context: Context,
         session: InstagramSession,
         useDesktopUa: Boolean = false
-    ): WebView? = withContext(Dispatchers.Main) {
+    ): WebView? {
         val existing = webView
-        if (existing != null && currentLoadedUserId == session.dsUserId) {
+        if (existing != null && currentLoadedUserId == session.dsUserId && currentLoadedSessionId == session.sessionId) {
             scheduleIdleDestroy()
-            return@withContext existing
+            return existing
         }
-        if (existing != null) {
-            destroyWebViewNow()
-            clearState()
-        }
-        try {
-            syncSessionCookies(session)
-            val wv = WebView(context.applicationContext)
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(wv, true)
-            wv.settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                loadsImagesAutomatically = false
-                blockNetworkImage = true
-                mediaPlaybackRequiresUserGesture = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = if (useDesktopUa) {
-                    DESKTOP_FALLBACK_UA
-                } else {
-                    session.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
-                }
+        syncSessionCookies(session)
+        return withContext(Dispatchers.Main) {
+            val cur = webView
+            if (cur != null && currentLoadedUserId == session.dsUserId && currentLoadedSessionId == session.sessionId) {
+                scheduleIdleDestroy()
+                return@withContext cur
             }
-            wv.addJavascriptInterface(BridgeJsInterface(), JS_BRIDGE_NAME)
-            wv.webChromeClient = WebChromeClient()
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                    view?.evaluateJavascript(SPY_INSTALL_JS, null)
+            if (cur != null) {
+                destroyWebViewNow()
+                clearState()
+            }
+            try {
+                val wv = WebView(context.applicationContext)
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(wv, true)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    loadsImagesAutomatically = false
+                    blockNetworkImage = true
+                    mediaPlaybackRequiresUserGesture = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    userAgentString = if (useDesktopUa) {
+                        DESKTOP_FALLBACK_UA
+                    } else {
+                        session.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+                    }
                 }
+                wv.addJavascriptInterface(BridgeJsInterface(), JS_BRIDGE_NAME)
+                wv.webChromeClient = WebChromeClient()
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        currentPageFinishedAtMs = 0L
+                        view?.evaluateJavascript(SPY_INSTALL_JS, null)
+                    }
 
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    view?.evaluateJavascript(SPY_INSTALL_JS, null)
-                }
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        view?.evaluateJavascript(SPY_INSTALL_JS, null)
+                        currentPageFinishedAtMs = System.currentTimeMillis()
+                        captureSignals.tryEmit(captureSeq.incrementAndGet())
+                    }
 
                 override fun shouldInterceptRequest(
                     view: WebView?,
@@ -582,10 +651,18 @@ internal object InstagramWebBridge {
             wv.layout(0, 0, 1080, 2400)
             webView = wv
             currentLoadedUserId = session.dsUserId
+            currentLoadedSessionId = session.sessionId
             scheduleIdleDestroy()
             wv
         } catch (_: Throwable) {
             null
+        }
+        }
+    }
+
+    private suspend fun waitForCaptureSignal(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs.coerceAtLeast(50L)) {
+            captureSignals.first()
         }
     }
 
@@ -596,15 +673,20 @@ internal object InstagramWebBridge {
         timeoutMs: Long,
         isSatisfied: () -> Boolean
     ): String {
+        val navStartedAt = System.currentTimeMillis()
+        currentPageFinishedAtMs = 0L
         withContext(Dispatchers.Main) {
             currentPageKind = pageKind
             wv.evaluateJavascript(SPY_INSTALL_JS, null)
             wv.loadUrl(url)
         }
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadline = navStartedAt + timeoutMs
         var injectedAgain = false
         while (System.currentTimeMillis() < deadline) {
-            delay(400L)
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtMost(350L)
+            if (remaining > 0L) {
+                waitForCaptureSignal(remaining)
+            }
             val currentUrl = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
             if (currentUrl.contains("/accounts/login", ignoreCase = true) ||
                 currentUrl.contains("/challenge", ignoreCase = true) ||
@@ -612,13 +694,18 @@ internal object InstagramWebBridge {
             ) {
                 return currentUrl
             }
-            if (!injectedAgain && System.currentTimeMillis() > deadline - (timeoutMs - 1500L)) {
+            if (!injectedAgain && System.currentTimeMillis() - navStartedAt > 1_200L) {
                 injectedAgain = true
                 withContext(Dispatchers.Main) { wv.evaluateJavascript(SPY_INSTALL_JS, null) }
             }
             if (isSatisfied()) {
-                // Give parallel requests (e.g. stories + posts or bio + grid) a brief moment to land
-                delay(700L)
+                // Brief coalesce window so parallel responses (e.g. stories + posts) land together
+                delay(220L)
+                break
+            }
+            // If page finished loading and no XHRs satisfy within 650ms, return early so caller can parse SSR HTML!
+            val finishedAt = currentPageFinishedAtMs
+            if (finishedAt > 0L && System.currentTimeMillis() - finishedAt >= 650L) {
                 break
             }
         }
@@ -726,7 +813,7 @@ internal object InstagramWebBridge {
 
         for (p in payloads) {
             if (p.status !in 200..299) continue
-            val json = parseJsonBodySafe(p.body) ?: continue
+            val json = p.parsedJson ?: parseJsonBodySafe(p.body) ?: continue
             val lowerUrl = p.url.lowercase(Locale.US)
 
             if (lowerUrl.contains("/accounts/current_user") || (currentUser == null && lowerUrl.contains("/api/v1/users/"))) {
@@ -769,7 +856,7 @@ internal object InstagramWebBridge {
 
         for (p in payloads) {
             if (p.status !in 200..299) continue
-            val json = parseJsonBodySafe(p.body) ?: continue
+            val json = p.parsedJson ?: parseJsonBodySafe(p.body) ?: continue
             val lowerUrl = p.url.lowercase(Locale.US)
 
             // 1) web_profile_info
@@ -867,7 +954,7 @@ internal object InstagramWebBridge {
         val wv = ensureWebView(context, session) ?: return@withLock HomeCaptureResult(
             error = "Could not initialize Instagram Web engine."
         )
-        capturedPayloads.clear()
+        synchronized(capturedPayloads) { capturedPayloads.clear() }
         lastFeedScrollCount = 0
 
         val startTime = System.currentTimeMillis()
@@ -875,9 +962,9 @@ internal object InstagramWebBridge {
             wv = wv,
             url = "$BASE_URL/",
             pageKind = "home",
-            timeoutMs = 14_000L,
+            timeoutMs = 9_000L,
             isSatisfied = {
-                val snap = capturedPayloads.toList()
+                val snap = snapshotPayloads()
                 val (posts, _, extras) = extractFromPayloadsForHome(snap)
                 posts.size >= 4 || (posts.isNotEmpty() && extras.first.isNotEmpty())
             }
@@ -917,7 +1004,7 @@ internal object InstagramWebBridge {
         }
         boot.ssrStoryReels?.forEach { combinedStories[it.user.id] = it }
 
-        val (capPosts, capPage, capExtras) = extractFromPayloadsForHome(capturedPayloads.toList())
+        val (capPosts, capPage, capExtras) = extractFromPayloadsForHome(snapshotPayloads())
         capPosts.forEach { combinedPosts[it.id] = it }
         if (!capPage.first.isNullOrBlank()) {
             nextCursor = capPage.first
@@ -926,19 +1013,21 @@ internal object InstagramWebBridge {
         capExtras.first.forEach { combinedStories[it.user.id] = it }
         currentUser = capExtras.second
 
-        // If we still have only 1–4 posts, let Instagram's OWN infinite scroll pull page 2 naturally!
+        // Only scroll once if we got fewer than 4 posts; avoid stalling users waiting for extra pages
         var scrollAttempts = 0
-        while (combinedPosts.size < targetPosts && scrollAttempts < 3 && (System.currentTimeMillis() - startTime) < 22_000L) {
-            val beforeCount = capturedPayloads.size
+        val desiredInitial = targetPosts.coerceAtMost(6)
+        while (combinedPosts.size < desiredInitial && scrollAttempts < 2 && (System.currentTimeMillis() - startTime) < 12_000L) {
+            val beforeSeq = captureSeq.get()
             scrollWebView(wv, scrollAttempts)
             lastFeedScrollCount = scrollAttempts + 1
             scrollAttempts += 1
-            val waitDeadline = System.currentTimeMillis() + 4_500L
+            val waitDeadline = System.currentTimeMillis() + 3_000L
             while (System.currentTimeMillis() < waitDeadline) {
-                delay(350L)
-                if (capturedPayloads.size > beforeCount) {
-                    delay(450L)
-                    val (newPosts, newPage, newExtras) = extractFromPayloadsForHome(capturedPayloads.toList())
+                waitForCaptureSignal((waitDeadline - System.currentTimeMillis()).coerceAtMost(350L))
+                val slice = snapshotPayloadsSince(beforeSeq)
+                if (slice.isNotEmpty()) {
+                    delay(180L)
+                    val (newPosts, newPage, newExtras) = extractFromPayloadsForHome(snapshotPayloadsSince(beforeSeq))
                     newPosts.forEach { combinedPosts[it.id] = it }
                     if (!newPage.first.isNullOrBlank()) {
                         nextCursor = newPage.first
@@ -984,64 +1073,24 @@ internal object InstagramWebBridge {
         val wv = ensureWebView(context, session) ?: return@withLock HomeCaptureResult(
             error = "Could not initialize Instagram Web engine."
         )
-        if (currentPageKind != "home") {
-            capturedPayloads.clear()
-            lastFeedScrollCount = 0
-            val url = navigateAndWait(
-                wv = wv,
-                url = "$BASE_URL/",
-                pageKind = "home",
-                timeoutMs = 10_000L,
-                isSatisfied = {
-                    extractFromPayloadsForHome(capturedPayloads.toList()).first.isNotEmpty()
-                }
-            )
-            if (url.contains("/accounts/login", ignoreCase = true)) {
-                return@withLock HomeCaptureResult(authRequired = true, error = "Session expired. Please sign in again.")
-            }
-        }
 
         val collectedNew = LinkedHashMap<String, InstagramPost>()
         var nextCursor: String? = null
         var moreAvailable = false
         val stories = LinkedHashMap<String, InstagramStoryReel>()
 
-        // Strategy 1: Native scroll inside the warm Instagram home WebView (up to 3 scrolls)
-        for (attempt in 0 until 3) {
-            val beforeIdx = capturedPayloads.size
-            scrollWebView(wv, lastFeedScrollCount + attempt)
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline) {
-                delay(350L)
-                if (capturedPayloads.size > beforeIdx) {
-                    delay(450L)
-                    val slice = capturedPayloads.toList().drop(beforeIdx)
-                    val (newPosts, newPage, newExtras) = extractFromPayloadsForHome(slice)
-                    newPosts.forEach { p ->
-                        if (p.id !in existingIds) collectedNew[p.id] = p
-                    }
-                    if (!newPage.first.isNullOrBlank()) {
-                        nextCursor = newPage.first
-                        moreAvailable = newPage.second
-                    }
-                    newExtras.first.forEach { stories[it.user.id] = it }
-                    if (collectedNew.isNotEmpty()) break
-                }
-            }
-            lastFeedScrollCount += 1
-            if (collectedNew.isNotEmpty()) break
-        }
-
-        // Strategy 2: Replay captured live template with Same-Origin fetch() if scroll didn't yield new posts
+        // Strategy 1 (FAST ~300–600ms): Replay captured live template via Same-Origin fetch() first!
         val tpl = feedPaginationTemplate ?: feedTimelineTemplate
-        if (collectedNew.isEmpty() && tpl != null && !cursorHint.isNullOrBlank() && !cursorHint.startsWith("scroll_")) {
+        val curUrlNow = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
+        if (tpl != null && !cursorHint.isNullOrBlank() && !cursorHint.startsWith("scroll_") && curUrlNow.contains("instagram.com", ignoreCase = true)) {
             val patchedBody = patchFormBodyCursor(tpl.formBody, cursorHint)
             val fetchRes = executeSameOriginFetchInternal(
                 wv = wv,
                 url = tpl.url,
                 method = "POST",
                 formBody = patchedBody,
-                headers = tpl.headers
+                headers = tpl.headers,
+                referer = "$BASE_URL/"
             )
             if (fetchRes.status in 200..299 && fetchRes.body.isNotBlank()) {
                 val json = parseJsonBodySafe(fetchRes.body)
@@ -1055,6 +1104,51 @@ internal object InstagramWebBridge {
                         moreAvailable = page.moreAvailable
                     }
                 }
+            }
+        }
+
+        // Strategy 2 (Fallback): Native scroll on the warm home WebView
+        if (collectedNew.isEmpty()) {
+            if (currentPageKind != "home") {
+                synchronized(capturedPayloads) { capturedPayloads.clear() }
+                lastFeedScrollCount = 0
+                val url = navigateAndWait(
+                    wv = wv,
+                    url = "$BASE_URL/",
+                    pageKind = "home",
+                    timeoutMs = 7_000L,
+                    isSatisfied = {
+                        extractFromPayloadsForHome(snapshotPayloads()).first.isNotEmpty()
+                    }
+                )
+                if (url.contains("/accounts/login", ignoreCase = true)) {
+                    return@withLock HomeCaptureResult(authRequired = true, error = "Session expired. Please sign in again.")
+                }
+            }
+
+            for (attempt in 0 until 2) {
+                val beforeSeq = captureSeq.get()
+                scrollWebView(wv, lastFeedScrollCount + attempt)
+                val deadline = System.currentTimeMillis() + 3_200L
+                while (System.currentTimeMillis() < deadline) {
+                    waitForCaptureSignal((deadline - System.currentTimeMillis()).coerceAtMost(350L))
+                    val slice = snapshotPayloadsSince(beforeSeq)
+                    if (slice.isNotEmpty()) {
+                        delay(180L)
+                        val (newPosts, newPage, newExtras) = extractFromPayloadsForHome(snapshotPayloadsSince(beforeSeq))
+                        newPosts.forEach { p ->
+                            if (p.id !in existingIds) collectedNew[p.id] = p
+                        }
+                        if (!newPage.first.isNullOrBlank()) {
+                            nextCursor = newPage.first
+                            moreAvailable = newPage.second
+                        }
+                        newExtras.first.forEach { stories[it.user.id] = it }
+                        if (collectedNew.isNotEmpty()) break
+                    }
+                }
+                lastFeedScrollCount += 1
+                if (collectedNew.isNotEmpty()) break
             }
         }
 
@@ -1079,7 +1173,7 @@ internal object InstagramWebBridge {
         val wv = ensureWebView(context, session) ?: return@withLock ProfileCaptureResult(
             error = "Could not initialize Instagram Web engine."
         )
-        capturedPayloads.clear()
+        synchronized(capturedPayloads) { capturedPayloads.clear() }
         lastProfileScrollCount = 0
         profilePostsTemplate = null
 
@@ -1088,9 +1182,9 @@ internal object InstagramWebBridge {
             wv = wv,
             url = profileUrl,
             pageKind = "profile:$targetLower",
-            timeoutMs = 15_000L,
+            timeoutMs = 10_000L,
             isSatisfied = {
-                val res = extractFromPayloadsForProfile(capturedPayloads.toList(), targetLower, session.dsUserId)
+                val res = extractFromPayloadsForProfile(snapshotPayloads(), targetLower, session.dsUserId)
                 res.posts.isNotEmpty() || (res.user?.isPrivate == true && res.user.countsKnown && !res.user.isFollowedByViewer)
             }
         )
@@ -1102,7 +1196,7 @@ internal object InstagramWebBridge {
         }
 
         // Scroll slightly once if user loaded but posts grid hasn't triggered yet
-        var res = extractFromPayloadsForProfile(capturedPayloads.toList(), targetLower, session.dsUserId)
+        var res = extractFromPayloadsForProfile(snapshotPayloads(), targetLower, session.dsUserId)
         val html = readCurrentHtml(wv)
         val htmlPayload = InstagramWebParser.parseProfileFromHtml(html, targetLower, viewerUserId = session.dsUserId)
         var resolvedUser = when {
@@ -1118,15 +1212,16 @@ internal object InstagramWebBridge {
         var moreAvailable = res.moreAvailable || (htmlPayload?.moreAvailable == true)
 
         if (combinedPosts.size < 12 && (resolvedUser == null || !resolvedUser.isPrivate || resolvedUser.isFollowedByViewer)) {
-            val beforeIdx = capturedPayloads.size
+            val beforeSeq = captureSeq.get()
             scrollWebView(wv, 0)
             lastProfileScrollCount = 1
-            val deadline = System.currentTimeMillis() + 5_000L
+            val deadline = System.currentTimeMillis() + 3_200L
             while (System.currentTimeMillis() < deadline) {
-                delay(350L)
-                if (capturedPayloads.size > beforeIdx) {
-                    delay(500L)
-                    res = extractFromPayloadsForProfile(capturedPayloads.toList(), targetLower, session.dsUserId)
+                waitForCaptureSignal((deadline - System.currentTimeMillis()).coerceAtMost(350L))
+                val slice = snapshotPayloadsSince(beforeSeq)
+                if (slice.isNotEmpty()) {
+                    delay(180L)
+                    res = extractFromPayloadsForProfile(snapshotPayloadsSince(beforeSeq), targetLower, session.dsUserId)
                     res.user?.let { resolvedUser = mergeBetterUser(resolvedUser, it) }
                     res.posts.forEach { combinedPosts[it.id] = it }
                     if (!res.nextMaxId.isNullOrBlank()) {
@@ -1138,38 +1233,22 @@ internal object InstagramWebBridge {
             }
         }
 
-        // Last-resort: if Instagram SSR rendered post thumbnails in DOM (<a href="/p/CODE/"><img></a>)
-        // without returning JSON in this WebView load, fetch each visible shortcode's info via Same-Origin fetch!
+        // Last-resort: fetch visible DOM post shortcodes concurrently (max 3 in parallel)
         if (combinedPosts.isEmpty() && (resolvedUser == null || !resolvedUser.isPrivate || resolvedUser.isFollowedByViewer)) {
-            val linksAndImgs = extractDomPostShortcodes(wv, targetLower)
-            for ((code, _) in linksAndImgs.take(9)) {
-                val mediaId = shortcodeToMediaId(code) ?: continue
-                val infoRes = executeSameOriginFetchInternal(
-                    wv = wv,
-                    url = "$BASE_URL/api/v1/media/$mediaId/info/",
-                    method = "GET",
-                    formBody = null,
-                    headers = mapOf("x-ig-app-id" to "936619743392459")
-                )
-                if (infoRes.status in 200..299 && infoRes.body.isNotBlank()) {
-                    val json = parseJsonBodySafe(infoRes.body)
-                    val first = json?.optJSONArray("items")?.optJSONObject(0)
-                    val post = first?.let { InstagramWebParser.parsePost(it, resolvedUser) }
-                    if (post != null) {
-                        combinedPosts[post.id] = post
-                    }
-                }
-            }
+            val linksAndImgs = extractDomPostShortcodes(wv, targetLower).take(9)
+            val fetchedPosts = fetchShortcodeInfosConcurrent(wv, linksAndImgs.map { it.first }, resolvedUser)
+            fetchedPosts.forEach { combinedPosts[it.id] = it }
         }
 
-        // Final fallback for counts if user is known but still missing bio/counts: call Same-Origin web_profile_info
-        if (resolvedUser == null || !resolvedUser.countsKnown || resolvedUser?.biography.isNullOrBlank()) {
+        // Only call web_profile_info if user is missing or counts are truly unknown (empty bio is valid!)
+        if (resolvedUser == null || !resolvedUser.countsKnown) {
             val wpiRes = executeSameOriginFetchInternal(
                 wv = wv,
                 url = "$BASE_URL/api/v1/users/web_profile_info/?username=$targetLower",
                 method = "GET",
                 formBody = null,
-                headers = mapOf("x-ig-app-id" to "936619743392459")
+                headers = mapOf("x-ig-app-id" to "936619743392459"),
+                referer = "$BASE_URL/$targetLower/"
             )
             if (wpiRes.status in 200..299 && wpiRes.body.isNotBlank()) {
                 val json = parseJsonBodySafe(wpiRes.body)
@@ -1208,6 +1287,36 @@ internal object InstagramWebBridge {
         )
     }
 
+    private suspend fun fetchShortcodeInfosConcurrent(
+        wv: WebView,
+        codes: List<String>,
+        fallbackOwner: InstagramUser?
+    ): List<InstagramPost> = coroutineScope {
+        val sem = Semaphore(3)
+        codes.mapNotNull { code -> shortcodeToMediaId(code) }
+            .distinct()
+            .map { mediaId ->
+                async {
+                    sem.withPermit {
+                        val infoRes = executeSameOriginFetchInternal(
+                            wv = wv,
+                            url = "$BASE_URL/api/v1/media/$mediaId/info/",
+                            method = "GET",
+                            formBody = null,
+                            headers = mapOf("x-ig-app-id" to "936619743392459")
+                        )
+                        if (infoRes.status in 200..299 && infoRes.body.isNotBlank()) {
+                            val json = parseJsonBodySafe(infoRes.body)
+                            val first = json?.optJSONArray("items")?.optJSONObject(0)
+                            first?.let { InstagramWebParser.parsePost(it, fallbackOwner) }
+                        } else null
+                    }
+                }
+            }
+            .awaitAll()
+            .filterNotNull()
+    }
+
     suspend fun loadMoreProfilePosts(
         context: Context,
         session: InstagramSession,
@@ -1220,59 +1329,23 @@ internal object InstagramWebBridge {
         val wv = ensureWebView(context, session) ?: return@withLock ProfileCaptureResult(
             error = "Could not initialize Instagram Web engine."
         )
-        if (currentPageKind != "profile:$targetLower") {
-            capturedPayloads.clear()
-            lastProfileScrollCount = 0
-            navigateAndWait(
-                wv = wv,
-                url = "$BASE_URL/$targetLower/",
-                pageKind = "profile:$targetLower",
-                timeoutMs = 10_000L,
-                isSatisfied = {
-                    extractFromPayloadsForProfile(capturedPayloads.toList(), targetLower, session.dsUserId).posts.isNotEmpty()
-                }
-            )
-        }
 
         val collectedNew = LinkedHashMap<String, InstagramPost>()
         var nextCursor: String? = null
         var moreAvailable = false
 
-        // Strategy 1: Native scroll on the warm profile WebView
-        for (attempt in 0 until 2) {
-            val beforeIdx = capturedPayloads.size
-            scrollWebView(wv, lastProfileScrollCount + attempt)
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline) {
-                delay(350L)
-                if (capturedPayloads.size > beforeIdx) {
-                    delay(450L)
-                    val slice = capturedPayloads.toList().drop(beforeIdx)
-                    val pRes = extractFromPayloadsForProfile(slice, targetLower, session.dsUserId)
-                    pRes.posts.forEach { p ->
-                        if (p.id !in existingIds) collectedNew[p.id] = p
-                    }
-                    if (!pRes.nextMaxId.isNullOrBlank()) {
-                        nextCursor = pRes.nextMaxId
-                        moreAvailable = pRes.moreAvailable
-                    }
-                    if (collectedNew.isNotEmpty()) break
-                }
-            }
-            lastProfileScrollCount += 1
-            if (collectedNew.isNotEmpty()) break
-        }
-
-        // Strategy 2: Replay captured live PolarisProfilePostsQuery template via Same-Origin fetch
+        // Strategy 1 (FAST ~300–600ms): Replay captured PolarisProfilePostsQuery template via Same-Origin fetch first!
         val tpl = profilePostsTemplate
-        if (collectedNew.isEmpty() && tpl != null && !cursor.isNullOrBlank() && !cursor.startsWith("scroll_")) {
+        val curUrlNow = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
+        if (tpl != null && !cursor.isNullOrBlank() && !cursor.startsWith("scroll_") && curUrlNow.contains("instagram.com", ignoreCase = true)) {
             val patchedBody = patchFormBodyCursor(tpl.formBody, cursor)
             val fetchRes = executeSameOriginFetchInternal(
                 wv = wv,
                 url = tpl.url,
                 method = "POST",
                 formBody = patchedBody,
-                headers = tpl.headers
+                headers = tpl.headers,
+                referer = "$BASE_URL/$targetLower/"
             )
             if (fetchRes.status in 200..299 && fetchRes.body.isNotBlank()) {
                 val json = parseJsonBodySafe(fetchRes.body)
@@ -1289,7 +1362,48 @@ internal object InstagramWebBridge {
             }
         }
 
-        // Strategy 3: DOM shortcode fallback for any newly rendered grid items not yet in existingIds
+        // Strategy 2 (Fallback): Native scroll on the warm profile WebView
+        if (collectedNew.isEmpty()) {
+            if (currentPageKind != "profile:$targetLower") {
+                synchronized(capturedPayloads) { capturedPayloads.clear() }
+                lastProfileScrollCount = 0
+                navigateAndWait(
+                    wv = wv,
+                    url = "$BASE_URL/$targetLower/",
+                    pageKind = "profile:$targetLower",
+                    timeoutMs = 7_500L,
+                    isSatisfied = {
+                        extractFromPayloadsForProfile(snapshotPayloads(), targetLower, session.dsUserId).posts.isNotEmpty()
+                    }
+                )
+            }
+
+            for (attempt in 0 until 2) {
+                val beforeSeq = captureSeq.get()
+                scrollWebView(wv, lastProfileScrollCount + attempt)
+                val deadline = System.currentTimeMillis() + 3_200L
+                while (System.currentTimeMillis() < deadline) {
+                    waitForCaptureSignal((deadline - System.currentTimeMillis()).coerceAtMost(350L))
+                    val slice = snapshotPayloadsSince(beforeSeq)
+                    if (slice.isNotEmpty()) {
+                        delay(180L)
+                        val pRes = extractFromPayloadsForProfile(snapshotPayloadsSince(beforeSeq), targetLower, session.dsUserId)
+                        pRes.posts.forEach { p ->
+                            if (p.id !in existingIds) collectedNew[p.id] = p
+                        }
+                        if (!pRes.nextMaxId.isNullOrBlank()) {
+                            nextCursor = pRes.nextMaxId
+                            moreAvailable = pRes.moreAvailable
+                        }
+                        if (collectedNew.isNotEmpty()) break
+                    }
+                }
+                lastProfileScrollCount += 1
+                if (collectedNew.isNotEmpty()) break
+            }
+        }
+
+        // Strategy 3: Concurrent DOM shortcode fallback
         if (collectedNew.isEmpty()) {
             val linksAndImgs = extractDomPostShortcodes(wv, targetLower)
             val existingNumericIds = existingIds.map { it.substringBefore('_') }.toSet()
@@ -1297,23 +1411,8 @@ internal object InstagramWebBridge {
                 val mid = shortcodeToMediaId(code)
                 mid != null && mid !in existingNumericIds
             }.take(9)
-            for (code in candidateCodes) {
-                val mediaId = shortcodeToMediaId(code) ?: continue
-                val infoRes = executeSameOriginFetchInternal(
-                    wv = wv,
-                    url = "$BASE_URL/api/v1/media/$mediaId/info/",
-                    method = "GET",
-                    formBody = null,
-                    headers = mapOf("x-ig-app-id" to "936619743392459")
-                )
-                if (infoRes.status in 200..299 && infoRes.body.isNotBlank()) {
-                    val json = parseJsonBodySafe(infoRes.body)
-                    val first = json?.optJSONArray("items")?.optJSONObject(0)
-                    val post = first?.let { InstagramWebParser.parsePost(it, fallbackOwner) }
-                    if (post != null && post.id !in existingIds) {
-                        collectedNew[post.id] = post
-                    }
-                }
+            fetchShortcodeInfosConcurrent(wv, candidateCodes, fallbackOwner).forEach { post ->
+                if (post.id !in existingIds) collectedNew[post.id] = post
             }
         }
 
@@ -1335,14 +1434,14 @@ internal object InstagramWebBridge {
     ): InstagramPagedResult<InstagramPost>? = bridgeMutex.withLock {
         val targetLower = username.trim().removePrefix("@").lowercase(Locale.US)
         val wv = ensureWebView(context, session) ?: return@withLock null
-        capturedPayloads.clear()
+        synchronized(capturedPayloads) { capturedPayloads.clear() }
         navigateAndWait(
             wv = wv,
             url = "$BASE_URL/$targetLower/reels/",
             pageKind = "reels:$targetLower",
-            timeoutMs = 12_000L,
+            timeoutMs = 9_000L,
             isSatisfied = {
-                capturedPayloads.any { p ->
+                snapshotPayloads().any { p ->
                     val lu = p.url.lowercase(Locale.US)
                     p.status in 200..299 && (lu.contains("/clips/user") || p.body.contains("xdt_api__v1__clips__user__connection_v2"))
                 }
@@ -1351,9 +1450,9 @@ internal object InstagramWebBridge {
         val posts = LinkedHashMap<String, InstagramPost>()
         var nextCursor: String? = null
         var moreAvailable = false
-        for (p in capturedPayloads.toList()) {
+        for (p in snapshotPayloads()) {
             if (p.status !in 200..299) continue
-            val json = parseJsonBodySafe(p.body) ?: continue
+            val json = p.parsedJson ?: parseJsonBodySafe(p.body) ?: continue
             val itemsArr = json.optJSONArray("items")
             if (itemsArr != null) {
                 for (i in 0 until itemsArr.length()) {
@@ -1393,7 +1492,8 @@ internal object InstagramWebBridge {
         url: String,
         method: String = "GET",
         formBody: String? = null,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        referer: String = ""
     ): SameOriginFetchResult = bridgeMutex.withLock {
         val wv = ensureWebView(context, session) ?: return@withLock SameOriginFetchResult(0, url, "", "WebView unavailable")
         val curUrl = withContext(Dispatchers.Main) { runCatching { wv.url.orEmpty() }.getOrDefault("") }
@@ -1402,11 +1502,11 @@ internal object InstagramWebBridge {
                 wv = wv,
                 url = "$BASE_URL/",
                 pageKind = "home",
-                timeoutMs = 8_000L,
-                isSatisfied = { capturedPayloads.isNotEmpty() }
+                timeoutMs = 6_500L,
+                isSatisfied = { snapshotPayloadCount() > 0 }
             )
         }
-        val result = executeSameOriginFetchInternal(wv, url, method, formBody, extraHeaders)
+        val result = executeSameOriginFetchInternal(wv, url, method, formBody, extraHeaders, referer)
         scheduleIdleDestroy()
         result
     }
@@ -1416,7 +1516,8 @@ internal object InstagramWebBridge {
         url: String,
         method: String,
         formBody: String?,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        referer: String = ""
     ): SameOriginFetchResult = suspendCancellableCoroutine { cont ->
         val reqId = "ig_f_${fetchCounter.getAndIncrement()}"
         val timeoutRunnable = Runnable {
@@ -1431,41 +1532,47 @@ internal object InstagramWebBridge {
             mainHandler.removeCallbacks(timeoutRunnable)
             pendingFetches.remove(reqId)
         }
-        mainHandler.postDelayed(timeoutRunnable, 12_000L)
+        mainHandler.postDelayed(timeoutRunnable, 7_000L)
 
         val headersJsonObj = JSONObject()
         lastCapturedHeaders.forEach { (k, v) ->
-            if (k != "x-fb-friendly-name" && v.isNotBlank()) headersJsonObj.put(k, v)
+            if (k != "x-fb-friendly-name" && k != "x-csrftoken" && v.isNotBlank()) headersJsonObj.put(k, v)
         }
         headers.forEach { (k, v) ->
             if (v.isNotBlank()) headersJsonObj.put(k.lowercase(Locale.US), v)
         }
         if (!headersJsonObj.has("x-ig-app-id")) headersJsonObj.put("x-ig-app-id", "936619743392459")
+        if (!headersJsonObj.has("x-asbd-id")) headersJsonObj.put("x-asbd-id", "129477")
         if (!headersJsonObj.has("x-requested-with")) headersJsonObj.put("x-requested-with", "XMLHttpRequest")
         if (method.equals("POST", true) && !headersJsonObj.has("content-type")) {
             headersJsonObj.put("content-type", "application/x-www-form-urlencoded")
         }
 
         val jsUrl = JSONObject.quote(url)
-        val jsMethod = JSONObject.quote(method)
-        val jsBody = if (formBody != null) JSONObject.quote(formBody) else "null"
+        val jsMethod = JSONObject.quote(method.uppercase(Locale.US))
+        val jsBody = if (formBody != null) JSONObject.quote(formBody) else if (method.equals("POST", true)) "\"\"" else "null"
         val jsHeaders = headersJsonObj.toString()
+        val jsReferer = if (referer.startsWith(BASE_URL, ignoreCase = true)) JSONObject.quote(referer) else "null"
 
         val js = """
             (function() {
               try {
                 var h = $jsHeaders;
-                // Always attach live csrftoken cookie if missing
-                if (!h['x-csrftoken']) {
-                  var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
-                  if (m && m[1]) h['x-csrftoken'] = decodeURIComponent(m[1]);
-                }
                 if (window.__igCapturedHeaders) {
                   Object.keys(window.__igCapturedHeaders).forEach(function(k) {
-                    if (!h[k] && k !== 'x-fb-friendly-name') h[k] = window.__igCapturedHeaders[k];
+                    if (!h[k] && k !== 'x-fb-friendly-name' && k !== 'x-csrftoken') h[k] = window.__igCapturedHeaders[k];
                   });
                 }
+                // Always prioritize the LIVE csrftoken cookie so POST actions (save/unsave) never hit stale 403 CSRF mismatches
+                var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+                if (m && m[1]) {
+                  h['x-csrftoken'] = decodeURIComponent(m[1]);
+                } else if (window.__igCapturedHeaders && window.__igCapturedHeaders['x-csrftoken']) {
+                  h['x-csrftoken'] = window.__igCapturedHeaders['x-csrftoken'];
+                }
                 var opts = { method: $jsMethod, credentials: 'include', headers: h };
+                var ref = $jsReferer;
+                if (ref !== null) opts.referrer = ref;
                 var b = $jsBody;
                 if (b !== null && $jsMethod === 'POST') opts.body = b;
                 fetch($jsUrl, opts).then(function(r) {

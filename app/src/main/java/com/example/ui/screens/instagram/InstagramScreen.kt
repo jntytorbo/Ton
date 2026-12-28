@@ -195,7 +195,6 @@ fun InstagramScreen(
     LaunchedEffect(
         state.session.isLoggedIn,
         state.session.sessionId,
-        state.session.csrfToken,
         state.session.username,
         supabaseState.isAuthenticated
     ) {

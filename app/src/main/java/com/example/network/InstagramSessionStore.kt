@@ -5,9 +5,15 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.webkit.CookieManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -46,6 +52,13 @@ object InstagramSessionStore {
 
     @Volatile
     private var appContextRef: WeakReference<Context>? = null
+
+    @Volatile
+    private var cachedSecretKey: SecretKey? = null
+
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistLock = Any()
+    private var pendingPersistJob: Job? = null
 
     @Volatile
     var lastStorageError: String? = null
@@ -305,30 +318,69 @@ object InstagramSessionStore {
         val cleanDtsg = fbDtsg?.trim().orEmpty().takeIf { it.isNotBlank() }
         val cleanLsd = lsdToken?.trim().orEmpty().takeIf { it.isNotBlank() }
 
-        if (updates.isEmpty() &&
-            (cleanClaim == null || cleanClaim == base.wwwClaim) &&
-            (cleanAjax == null || cleanAjax == base.ajaxRolloutHash) &&
-            (cleanDtsg == null || cleanDtsg == base.fbDtsg) &&
-            (cleanLsd == null || cleanLsd == base.lsdToken)
-        ) {
+        val claimChanged = cleanClaim != null && cleanClaim != base.wwwClaim
+        val ajaxChanged = cleanAjax != null && cleanAjax != base.ajaxRolloutHash
+        val dtsgChanged = cleanDtsg != null && cleanDtsg != base.fbDtsg
+        val lsdChanged = cleanLsd != null && cleanLsd != base.lsdToken
+
+        if (updates.isEmpty() && !claimChanged && !ajaxChanged && !dtsgChanged && !lsdChanged) {
             return base
         }
 
-        val mergedMap = parseCookieMap(base.rawCookieHeader).toMutableMap()
-        updates.forEach { (k, v) -> mergedMap[k] = v }
+        var cookiesChanged = false
+        var newRawCookieHeader = base.rawCookieHeader
+        var newSessionId = base.sessionId
+        var newCsrfToken = base.csrfToken
+        var newDsUserId = base.dsUserId
+        var newMid = base.mid
+        var newIgDid = base.igDid
+        var newRur = base.rur
+
+        if (updates.isNotEmpty()) {
+            val mergedMap = parseCookieMap(base.rawCookieHeader).toMutableMap()
+            updates.forEach { (k, v) ->
+                val existingInMap = mergedMap[k]
+                val existingField = when (k) {
+                    "sessionid" -> base.sessionId
+                    "csrftoken" -> base.csrfToken
+                    "ds_user_id" -> base.dsUserId
+                    "mid" -> base.mid
+                    "ig_did" -> base.igDid
+                    "rur" -> base.rur
+                    else -> null
+                }
+                if (existingInMap != v || (existingField != null && existingField != v)) {
+                    mergedMap[k] = v
+                    cookiesChanged = true
+                }
+            }
+            if (cookiesChanged) {
+                newSessionId = updates["sessionid"] ?: base.sessionId
+                newCsrfToken = updates["csrftoken"] ?: base.csrfToken
+                newDsUserId = updates["ds_user_id"] ?: base.dsUserId
+                newMid = updates["mid"] ?: base.mid
+                newIgDid = updates["ig_did"] ?: base.igDid
+                newRur = updates["rur"] ?: base.rur
+                newRawCookieHeader = mergedMap.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+            }
+        }
+
+        if (!cookiesChanged && !claimChanged && !ajaxChanged && !dtsgChanged && !lsdChanged) {
+            return base
+        }
 
         return base.copy(
-            sessionId = updates["sessionid"] ?: base.sessionId,
-            csrfToken = updates["csrftoken"] ?: base.csrfToken,
-            dsUserId = updates["ds_user_id"] ?: base.dsUserId,
-            mid = updates["mid"] ?: base.mid,
-            igDid = updates["ig_did"] ?: base.igDid,
-            rur = updates["rur"] ?: base.rur,
-            wwwClaim = cleanClaim ?: base.wwwClaim,
-            ajaxRolloutHash = cleanAjax ?: base.ajaxRolloutHash,
-            fbDtsg = cleanDtsg ?: base.fbDtsg,
-            lsdToken = cleanLsd ?: base.lsdToken,
-            rawCookieHeader = mergedMap.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+            sessionId = newSessionId,
+            csrfToken = newCsrfToken,
+            dsUserId = newDsUserId,
+            mid = newMid,
+            igDid = newIgDid,
+            rur = newRur,
+            wwwClaim = if (claimChanged) cleanClaim!! else base.wwwClaim,
+            ajaxRolloutHash = if (ajaxChanged) cleanAjax!! else base.ajaxRolloutHash,
+            fbDtsg = if (dtsgChanged) cleanDtsg!! else base.fbDtsg,
+            lsdToken = if (lsdChanged) cleanLsd!! else base.lsdToken,
+            rawCookieHeader = newRawCookieHeader
         )
     }
 
@@ -358,8 +410,8 @@ object InstagramSessionStore {
             fbDtsg = fbDtsg,
             lsdToken = lsdToken
         )
-        if (updated != current) {
-            persist(ctx, updated)
+        if (updated !== current && updated != current) {
+            persistAsync(ctx, updated)
         }
     }
 
@@ -379,12 +431,18 @@ object InstagramSessionStore {
     ) {
         val current = load(context)
         if (!current.isLoggedIn) return
+        val newUsername = username.ifBlank { current.username }
+        val newFullName = fullName.ifBlank { current.fullName }
+        val newPic = profilePicUrl.ifBlank { current.profilePicUrl }
+        if (newUsername == current.username && newFullName == current.fullName && newPic == current.profilePicUrl) {
+            return
+        }
         val updated = current.copy(
-            username = username.ifBlank { current.username },
-            fullName = fullName.ifBlank { current.fullName },
-            profilePicUrl = profilePicUrl.ifBlank { current.profilePicUrl }
+            username = newUsername,
+            fullName = newFullName,
+            profilePicUrl = newPic
         )
-        persist(context, updated)
+        persistAsync(context, updated)
     }
 
     fun clearAllInstagramWebCookies(cookieManager: CookieManager) {
@@ -430,6 +488,10 @@ object InstagramSessionStore {
                 .edit()
                 .remove(KEY_PAYLOAD)
                 .apply()
+        }
+        synchronized(persistLock) {
+            pendingPersistJob?.cancel()
+            pendingPersistJob = null
         }
         runCatching {
             clearAllInstagramWebCookies(CookieManager.getInstance())
@@ -506,9 +568,48 @@ object InstagramSessionStore {
         return result
     }
 
+    private fun persistAsync(context: Context, session: InstagramSession) {
+        val appCtx = context.applicationContext
+        appContextRef = WeakReference(appCtx)
+        loadedFromDisk = true
+        _session.value = session
+        synchronized(persistLock) {
+            pendingPersistJob?.cancel()
+            pendingPersistJob = persistScope.launch {
+                delay(400L)
+                val latest = _session.value
+                if (!latest.isLoggedIn || latest.sessionId != session.sessionId) return@launch
+                writeEncryptedToDisk(appCtx, latest)
+            }
+        }
+    }
+
+    private fun writeEncryptedToDisk(appCtx: Context, session: InstagramSession): Boolean {
+        val encodedJson = encodeSession(session)
+        val saved = runCatching {
+            val encrypted = encryptString(encodedJson)
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PAYLOAD, encrypted)
+                .apply()
+            true
+        }.getOrElse {
+            lastStorageError = "Failed to encrypt Instagram session on this device."
+            false
+        }
+        if (saved) {
+            lastStorageError = null
+        }
+        return saved
+    }
+
     private fun persist(context: Context, session: InstagramSession): Boolean {
         val appCtx = context.applicationContext
         appContextRef = WeakReference(appCtx)
+        synchronized(persistLock) {
+            pendingPersistJob?.cancel()
+            pendingPersistJob = null
+        }
         val encodedJson = encodeSession(session)
         val saved = runCatching {
             val encrypted = encryptString(encodedJson)
@@ -573,10 +674,15 @@ object InstagramSessionStore {
         }.getOrNull()
     }
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey {
+        cachedSecretKey?.let { return it }
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        if (existing != null) {
+            cachedSecretKey = existing
+            return existing
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -587,7 +693,7 @@ object InstagramSessionStore {
             .setKeySize(256)
             .build()
         generator.init(spec)
-        return generator.generateKey()
+        return generator.generateKey().also { cachedSecretKey = it }
     }
 
     private fun encryptString(plainText: String): String {

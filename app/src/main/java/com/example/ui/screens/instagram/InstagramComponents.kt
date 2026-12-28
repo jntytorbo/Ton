@@ -290,7 +290,7 @@ internal fun InstagramTapToPlayVideoBox(
     val canPlay = allowPlayback && (item.videoUrl.isNotBlank() || item.dashManifest.isNotBlank())
     val showVideoSurface = hasStartedPlaying && canPlay && (dashGateCompleted || item.dashManifest.isNotBlank())
 
-    // Wait briefly (max 900ms) for DASH upgrade before starting progressive MP4 so we don't download twice
+    // Wait briefly (max 250ms) for DASH upgrade before starting progressive MP4 so tap-to-play feels instant
     LaunchedEffect(hasStartedPlaying, item.dashManifest) {
         if (!hasStartedPlaying) return@LaunchedEffect
         if (item.dashManifest.isNotBlank()) {
@@ -300,7 +300,7 @@ internal fun InstagramTapToPlayVideoBox(
         }
         if (!dashGateCompleted) {
             isWaitingForDash = true
-            kotlinx.coroutines.delay(900L)
+            kotlinx.coroutines.delay(250L)
             dashGateCompleted = true
             isWaitingForDash = false
         }

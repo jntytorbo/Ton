@@ -89,10 +89,10 @@ object InstagramMediaCache {
     fun createVideoLoadControl(): DefaultLoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 4_000,
+                /* minBufferMs = */ 3_500,
                 /* maxBufferMs = */ 12_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_200
             )
             .setTargetBufferBytes(VIDEO_TARGET_BUFFER_BYTES)
             .setPrioritizeTimeOverSizeThresholds(false)
