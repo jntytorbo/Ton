@@ -90,6 +90,8 @@ internal object InstagramSnapshotCache {
         runCatching {
             val target = snapshotFile(context)
             if (target.exists()) target.delete()
+            val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+            if (tmp.exists()) tmp.delete()
         }
     }
 
@@ -140,7 +142,6 @@ internal object InstagramSnapshotCache {
         put("imageUrl", m.imageUrl)
         put("thumbUrl", m.thumbUrl)
         put("videoUrl", m.videoUrl)
-        put("dashManifest", m.dashManifest)
         put("width", m.width)
         put("height", m.height)
     }

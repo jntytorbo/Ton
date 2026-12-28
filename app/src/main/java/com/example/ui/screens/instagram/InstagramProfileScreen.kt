@@ -254,7 +254,10 @@ fun InstagramProfileScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 10.dp)
+                                .padding(
+                                    start = if (isRadialNavEnabled) 8.dp else 10.dp,
+                                    end = 10.dp
+                                )
                         )
                     }
                 }
@@ -321,12 +324,8 @@ fun InstagramProfileScreen(
                             if (user != null) {
                                 AnimatedVisibility(
                                     visible = isProfileHeaderVisible,
-                                    enter = AppMotion.DefaultExpandVertically + slideInHorizontally(
-                                        animationSpec = AppMotion.DefaultIntOffsetSpec
-                                    ) { width -> -(width * AppMotion.HeaderSearchCounterSlideFraction).toInt() },
-                                    exit = AppMotion.DefaultShrinkVertically + slideOutHorizontally(
-                                        animationSpec = AppMotion.DefaultIntOffsetSpec
-                                    ) { width -> -(width * AppMotion.HeaderSearchCounterSlideFraction).toInt() }
+                                    enter = AppMotion.DefaultExpandVertically + AppMotion.DefaultFadeIn,
+                                    exit = AppMotion.DefaultShrinkVertically + AppMotion.DefaultFadeOut
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -347,12 +346,15 @@ fun InstagramProfileScreen(
                                                     Modifier
                                                 }
                                             ) {
+                                                val profileStoryReel = remember(hubState.storyReels, user.id) {
+                                                    hubState.storyReels.firstOrNull { it.user.id == user.id }
+                                                }
                                                 InstagramAvatarWithRing(
                                                     imageUrl = user.profilePicUrl,
                                                     fallbackText = user.username,
                                                     size = 76.dp,
                                                     hasActiveStory = user.hasActiveStory,
-                                                    hasUnseenStory = user.hasActiveStory,
+                                                    hasUnseenStory = profileStoryReel?.hasUnseen ?: user.hasActiveStory,
                                                     colors = colors,
                                                     blurImages = appSettings.blurCovers || isBetaPrivacy
                                                 )
@@ -583,14 +585,25 @@ fun InstagramProfileScreen(
                                     else -> 5
                                 }
 
+                                val isPageRefreshing = if (page == 1) {
+                                    profileState.isReelsLoading && pagePosts.isNotEmpty()
+                                } else {
+                                    profileState.isLoading && profileState.user != null
+                                }
                                 PullToRefreshBox(
                                     state = pagePullState,
-                                    isRefreshing = profileState.isLoading && profileState.user != null,
-                                    onRefresh = { igViewModel.loadProfile(profileKey, force = true) },
+                                    isRefreshing = isPageRefreshing,
+                                    onRefresh = {
+                                        if (page == 1 && user != null) {
+                                            igViewModel.loadProfileReels(profileKey, force = true)
+                                        } else {
+                                            igViewModel.loadProfile(profileKey, force = true)
+                                        }
+                                    },
                                     indicator = {
                                         PullToRefreshDefaults.Indicator(
                                             state = pagePullState,
-                                            isRefreshing = profileState.isLoading && profileState.user != null,
+                                            isRefreshing = isPageRefreshing,
                                             containerColor = colors.cardContainer,
                                             color = colors.textPrimary,
                                             modifier = Modifier.align(Alignment.TopCenter)
@@ -618,7 +631,8 @@ fun InstagramProfileScreen(
                                                         actionLabel = "Refresh",
                                                         onAction = { igViewModel.loadProfile(profileKey, force = true) },
                                                         colors = colors,
-                                                        useInstagramIcon = true
+                                                        useInstagramIcon = true,
+                                                        modifier = Modifier.testTag("instagram_profile_private_refresh_button")
                                                     )
                                                 }
                                             }
@@ -643,7 +657,8 @@ fun InstagramProfileScreen(
                                                         subtitle = profileState.reelsError.orEmpty(),
                                                         actionLabel = stringResource(R.string.instagram_retry),
                                                         onAction = { igViewModel.loadProfileReels(profileKey, force = true) },
-                                                        colors = colors
+                                                        colors = colors,
+                                                        modifier = Modifier.testTag("instagram_profile_reels_retry_button")
                                                     )
                                                 }
                                             }
@@ -659,7 +674,8 @@ fun InstagramProfileScreen(
                                                         subtitle = profileState.postsError.orEmpty(),
                                                         actionLabel = stringResource(R.string.instagram_retry),
                                                         onAction = { igViewModel.loadProfile(profileKey, force = true) },
-                                                        colors = colors
+                                                        colors = colors,
+                                                        modifier = Modifier.testTag("instagram_profile_posts_retry_button")
                                                     )
                                                 }
                                             }
@@ -683,7 +699,8 @@ fun InstagramProfileScreen(
                                                             else igViewModel.loadProfile(profileKey, force = true)
                                                         },
                                                         colors = colors,
-                                                        useInstagramIcon = true
+                                                        useInstagramIcon = true,
+                                                        modifier = Modifier.testTag("instagram_profile_empty_refresh_button_$page")
                                                     )
                                                 }
                                             }
@@ -807,7 +824,9 @@ fun InstagramProfileScreen(
                                                                                 containerColor = colors.buttonContainer,
                                                                                 contentColor = colors.textPrimary
                                                                             ),
-                                                                            modifier = Modifier.height(48.dp)
+                                                                            modifier = Modifier
+                                                                                .height(48.dp)
+                                                                                .testTag("instagram_profile_reels_retry_more_button")
                                                                         ) {
                                                                             Text(
                                                                                 text = stringResource(R.string.instagram_retry),

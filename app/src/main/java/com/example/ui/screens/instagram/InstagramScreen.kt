@@ -440,6 +440,7 @@ fun InstagramScreen(
                         onOpenProfile(username)
                     },
                     onToggleBookmark = { igViewModel.toggleBookmark(it) },
+                    onUpgradeMedia = { igViewModel.upgradePostMediaIfNeeded(it) },
                     onDismiss = { activePostViewerId = null }
                 )
             }
@@ -523,7 +524,8 @@ fun InstagramScreen(
             onAutoRestoreFromCloud = { mainViewModel.autoRestoreInstagramSessionFromSupabase() },
             onRestoreFromCloud = { passphrase -> mainViewModel.restoreInstagramSessionFromSupabase(passphrase) },
             onRemoveFromCloud = { mainViewModel.removeInstagramSessionFromSupabase() },
-            onCloudSessionRestored = { restored -> igViewModel.onWebSessionCaptured(restored, refreshFeed = true) }
+            onCloudSessionRestored = { restored -> igViewModel.onWebSessionCaptured(restored, refreshFeed = true) },
+            blurCovers = appSettings.blurCovers
         )
     }
 }
@@ -551,7 +553,7 @@ fun InstagramSavedScreen(
         onBack = onBack
     )
 
-    LaunchedEffect(state.session.isLoggedIn) {
+    LaunchedEffect(state.session.isLoggedIn, state.session.sessionId, state.session.dsUserId) {
         if (state.session.isLoggedIn) {
             igViewModel.ensureSavedLoaded()
         }
@@ -594,7 +596,10 @@ fun InstagramSavedScreen(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(start = 10.dp, end = 6.dp)
+                                .padding(
+                                    start = if (isRadialNavEnabled) 8.dp else 10.dp,
+                                    end = 6.dp
+                                )
                         ) {
                             Text(
                                 text = stringResource(R.string.instagram_saved_title),
@@ -658,6 +663,7 @@ fun InstagramSavedScreen(
                         InstagramSavedTabContent(
                             state = state,
                             colors = colors,
+                            accent = accent,
                             blurCovers = appSettings.blurCovers,
                             onRefresh = { igViewModel.refreshSaved(force = true) },
                             onLoadMore = { igViewModel.loadMoreSaved() },
@@ -674,24 +680,30 @@ fun InstagramSavedScreen(
 
         val viewerId = activePostViewerId
         var retainedSavedViewerId by remember { mutableStateOf<String?>(null) }
-        var retainedSavedPosts by remember { mutableStateOf<List<InstagramPost>>(emptyList()) }
-        LaunchedEffect(viewerId, state.savedPosts) {
-            if (viewerId != null && state.savedPosts.isNotEmpty()) {
+        var browserSnapshotPosts by remember { mutableStateOf<List<InstagramPost>>(emptyList()) }
+        LaunchedEffect(viewerId) {
+            if (viewerId != null) {
                 retainedSavedViewerId = viewerId
-                retainedSavedPosts = state.savedPosts
+                browserSnapshotPosts = state.savedPosts
+            }
+        }
+        val liveSavedById = remember(state.savedPosts) { state.savedPosts.associateBy { it.id } }
+        val activeBrowserPosts = remember(browserSnapshotPosts, liveSavedById) {
+            browserSnapshotPosts.map { snap ->
+                val live = liveSavedById[snap.id]
+                if (live != null) live else snap.copy(hasSaved = false)
             }
         }
         AnimatedVisibility(
-            visible = viewerId != null && state.savedPosts.isNotEmpty(),
+            visible = viewerId != null && activeBrowserPosts.isNotEmpty(),
             enter = AppMotion.secondaryOverlaySlideIn(),
             exit = AppMotion.secondaryOverlaySlideOut(),
             modifier = Modifier.fillMaxSize()
         ) {
             val activeId = viewerId ?: retainedSavedViewerId
-            val activePosts = if (state.savedPosts.isNotEmpty()) state.savedPosts else retainedSavedPosts
-            if (activeId != null && activePosts.isNotEmpty()) {
+            if (activeId != null && activeBrowserPosts.isNotEmpty()) {
                 InstagramFeedPostBrowser(
-                    posts = activePosts,
+                    posts = activeBrowserPosts,
                     initialPostId = activeId,
                     title = stringResource(R.string.instagram_saved_title),
                     session = state.session,
@@ -798,6 +810,9 @@ private fun InstagramFeedTabContent(
         modifier = Modifier.fillMaxSize()
     ) {
         val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
+        val storyReelByUserId = remember(state.storyReels) {
+            state.storyReels.associateBy { it.user.id }
+        }
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(
@@ -854,10 +869,9 @@ private fun InstagramFeedTabContent(
                                 InstagramStoriesTraySkeleton(count = 6)
                             }
                             3 -> {
-                                val hidingRedundantAuthGate = state.feedPosts.isEmpty() && (
+                                val hidingRedundantAuthGate =
                                     state.feedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
                                         state.feedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
-                                    )
                                 if (!hidingRedundantAuthGate) {
                                     Row(
                                         modifier = Modifier
@@ -951,12 +965,7 @@ private fun InstagramFeedTabContent(
                                 }
                             }
                             1 -> {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(color = accent)
-                                }
+                                InstagramFeedSkeleton(cardCount = 2)
                             }
                             2 -> {
                                 Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 8.dp)) {
@@ -996,6 +1005,7 @@ private fun InstagramFeedTabContent(
                         onOpenMedia = onOpenPost,
                         onToggleBookmark = onToggleBookmark,
                         onUpgradeMedia = onUpgradeMedia,
+                        hasUnseenStory = storyReelByUserId[post.owner.id]?.hasUnseen ?: post.owner.hasActiveStory,
                         modifier = Modifier.animateItem(
                             fadeInSpec = AppMotion.DefaultFloatSpec,
                             placementSpec = AppMotion.DefaultIntOffsetSpec,
@@ -1092,6 +1102,7 @@ private fun InstagramFeedTabContent(
 private fun InstagramSavedTabContent(
     state: InstagramHubUiState,
     colors: SettingsColors,
+    accent: Color,
     blurCovers: Boolean,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -1235,7 +1246,7 @@ private fun InstagramSavedTabContent(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CircularProgressIndicator(
-                                        color = colors.textPrimary,
+                                        color = accent,
                                         modifier = Modifier.size(24.dp),
                                         strokeWidth = 2.4.dp
                                     )

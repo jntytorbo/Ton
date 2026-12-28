@@ -1099,6 +1099,26 @@ internal object InstagramWebParser {
         }
         return bestUrl
     }
+    private fun mergeHtmlUsers(base: InstagramUser?, incoming: InstagramUser): InstagramUser {
+        if (base == null) return incoming
+        return InstagramUser(
+            id = incoming.id.ifBlank { base.id },
+            username = incoming.username.ifBlank { base.username },
+            fullName = incoming.fullName.ifBlank { base.fullName },
+            profilePicUrl = incoming.profilePicUrl.ifBlank { base.profilePicUrl },
+            isVerified = incoming.isVerified || base.isVerified,
+            isPrivate = if (incoming.countsKnown) incoming.isPrivate else base.isPrivate,
+            biography = incoming.biography.ifBlank { base.biography },
+            externalUrl = incoming.externalUrl.ifBlank { base.externalUrl },
+            postCount = if (incoming.countsKnown && incoming.postCount > 0) incoming.postCount else if (incoming.countsKnown && !base.countsKnown) incoming.postCount else base.postCount,
+            followerCount = if (incoming.countsKnown && incoming.followerCount > 0L) incoming.followerCount else if (incoming.countsKnown && !base.countsKnown) incoming.followerCount else base.followerCount,
+            followingCount = if (incoming.countsKnown && incoming.followingCount > 0L) incoming.followingCount else if (incoming.countsKnown && !base.countsKnown) incoming.followingCount else base.followingCount,
+            hasActiveStory = incoming.hasActiveStory || base.hasActiveStory,
+            isFollowedByViewer = incoming.isFollowedByViewer || base.isFollowedByViewer,
+            countsKnown = incoming.countsKnown || base.countsKnown
+        )
+    }
+
     fun parseProfileFromHtml(
         html: String,
         targetUsername: String,
@@ -1118,7 +1138,7 @@ internal object InstagramWebParser {
                 rawJson.contains("xdt_api__v1__feed__user_timeline_graphql_connection") ||
                 rawJson.contains("xdt_api__v1__users__web_profile_info") ||
                 rawJson.contains("profile_pic_url_hd") ||
-                (targetLower.isNotBlank() && rawJson.lowercase().contains("\"$targetLower\""))
+                (targetLower.isNotBlank() && rawJson.contains("\"$targetLower\"", ignoreCase = true))
             if (!hasProfileSignal) return@forEach
             val rootObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return@forEach
 
@@ -1129,15 +1149,14 @@ internal object InstagramWebParser {
                 } else {
                     parseUser(userObj)
                 }
-                if (bestUser == null || parsed.followerCount > 0 || parsed.postCount > 0 || parsed.biography.isNotBlank()) {
-                    bestUser = parsed
-                }
+                bestUser = mergeHtmlUsers(bestUser, parsed)
+                val ownerForPosts = bestUser ?: parsed
                 val timeline = userObj.optJSONObject("edge_owner_to_timeline_media")
                 val edges = timeline?.optJSONArray("edges")
                 if (edges != null && edges.length() > 0) {
                     for (i in 0 until edges.length()) {
                         val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
-                        parseGraphNodePost(node, parsed)?.let(posts::add)
+                        parseGraphNodePost(node, ownerForPosts)?.let(posts::add)
                     }
                     val pageInfo = timeline.optJSONObject("page_info")
                     val c = pageInfo?.takeIf { !it.isNull("end_cursor") }
@@ -1188,7 +1207,7 @@ internal object InstagramWebParser {
             val parsedFollowers = parseMetaCount(metaDesc, "Followers")
             val parsedFollowing = parseMetaCount(metaDesc, "Following")
             val parsedPosts = parseMetaCount(metaDesc, "Posts")
-            val hasMetaCounts = parsedFollowers != null || parsedFollowing != null || parsedPosts != null
+            val hasMetaCounts = parsedFollowers != null && parsedFollowing != null && parsedPosts != null
 
             InstagramUser(
                 id = fallbackId,
@@ -1214,9 +1233,17 @@ internal object InstagramWebParser {
         if (metaDesc.isBlank()) return null
         val m = Regex("""([\d.,]+)\s*([KMBkmb]?)\s+${Regex.escape(label)}\b""", RegexOption.IGNORE_CASE)
             .find(metaDesc) ?: return null
-        val numStr = m.groupValues.getOrNull(1)?.replace(",", "") ?: return null
-        val num = numStr.toDoubleOrNull() ?: return null
+        val rawNum = m.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (rawNum.isBlank()) return null
         val suffix = m.groupValues.getOrNull(2)?.uppercase().orEmpty()
+        val normalizedNum = when {
+            rawNum.contains(',') && rawNum.contains('.') -> rawNum.replace(",", "")
+            suffix.isNotEmpty() && rawNum.contains(',') -> rawNum.replace(',', '.')
+            rawNum.matches(Regex("""^\d{1,3}(,\d{3})+$""")) -> rawNum.replace(",", "")
+            rawNum.contains(',') -> rawNum.replace(',', '.')
+            else -> rawNum
+        }
+        val num = normalizedNum.toDoubleOrNull() ?: return null
         val mult = when (suffix) {
             "K" -> 1_000.0
             "M" -> 1_000_000.0
@@ -1226,33 +1253,44 @@ internal object InstagramWebParser {
         return (num * mult).toLong()
     }
 
+    private fun userObjectScore(obj: JSONObject): Int {
+        var score = 0
+        if (obj.has("edge_owner_to_timeline_media")) score += 5
+        if (obj.has("edge_followed_by") || obj.has("follower_count")) score += 4
+        if (obj.has("edge_follow") || obj.has("following_count")) score += 3
+        if (obj.has("biography")) score += 2
+        if (obj.has("profile_pic_url_hd") || obj.has("hd_profile_pic_url_info")) score += 1
+        return score
+    }
+
     private fun findMatchingUserObject(node: Any?, targetLower: String, depth: Int = 0): JSONObject? {
-        if (node == null || depth > 24) return null
-        when (node) {
-            is JSONObject -> {
-                val uname = node.optString("username").trim().lowercase()
-                val hasUserShape = node.has("edge_owner_to_timeline_media") ||
-                    node.has("edge_followed_by") ||
-                    node.has("follower_count") ||
-                    node.has("biography") ||
-                    node.has("profile_pic_url_hd") ||
-                    node.has("hd_profile_pic_url_info")
-                if (hasUserShape && (targetLower.isBlank() || uname == targetLower)) {
-                    return node
+        var bestObj: JSONObject? = null
+        var bestScore = 0
+        fun walk(cur: Any?, curDepth: Int) {
+            if (cur == null || curDepth > 24 || bestScore >= 12) return
+            when (cur) {
+                is JSONObject -> {
+                    val uname = cur.optString("username").trim().lowercase()
+                    val score = userObjectScore(cur)
+                    if (score > 0 && (targetLower.isBlank() || uname == targetLower) && score > bestScore) {
+                        bestScore = score
+                        bestObj = cur
+                    }
+                    val keys = cur.keys()
+                    while (keys.hasNext()) {
+                        walk(cur.opt(keys.next()), curDepth + 1)
+                        if (bestScore >= 12) return
+                    }
                 }
-                val keys = node.keys()
-                while (keys.hasNext()) {
-                    val found = findMatchingUserObject(node.opt(keys.next()), targetLower, depth + 1)
-                    if (found != null) return found
-                }
-            }
-            is JSONArray -> {
-                for (i in 0 until node.length()) {
-                    val found = findMatchingUserObject(node.opt(i), targetLower, depth + 1)
-                    if (found != null) return found
+                is JSONArray -> {
+                    for (i in 0 until cur.length()) {
+                        walk(cur.opt(i), curDepth + 1)
+                        if (bestScore >= 12) return
+                    }
                 }
             }
         }
-        return null
+        walk(node, depth)
+        return bestObj
     }
 }

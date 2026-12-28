@@ -489,7 +489,8 @@ object InstagramClient {
                         id = enrichedSession.dsUserId,
                         username = enrichedSession.username,
                         fullName = enrichedSession.fullName,
-                        profilePicUrl = enrichedSession.profilePicUrl
+                        profilePicUrl = enrichedSession.profilePicUrl,
+                        countsKnown = false
                     ) to enrichedSession
                 )
             }
@@ -510,12 +511,15 @@ object InstagramClient {
         }
     }
 
-    suspend fun fetchCurrentUser(session: InstagramSession): InstagramApiResult<InstagramUser> {
+    suspend fun fetchCurrentUser(
+        session: InstagramSession,
+        skipInfoEndpoint: Boolean = false
+    ): InstagramApiResult<InstagramUser> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val activeSession = ensureWebSessionReady(session)
         val infoUrl = "$BASE_URL/api/v1/users/${URLEncoder.encode(activeSession.dsUserId, "UTF-8")}/info/"
         val fallbackUrl = "$BASE_URL/api/v1/accounts/current_user/?edit=true"
-        val infoRes = executeJsonGet(infoUrl, activeSession)
+        val infoRes: InstagramApiResult<JSONObject>? = if (skipInfoEndpoint) null else executeJsonGet(infoUrl, activeSession)
         when (infoRes) {
             is InstagramApiResult.Success -> {
                 val userObj = infoRes.data.optJSONObject("user")
@@ -525,6 +529,7 @@ object InstagramClient {
             is InstagramApiResult.ChallengeRequired -> return infoRes
             is InstagramApiResult.RateLimited -> return infoRes
             is InstagramApiResult.Error -> Unit
+            null -> Unit
         }
         val fb = executeJsonGet(fallbackUrl, activeSession)
         when (fb) {
@@ -1023,11 +1028,20 @@ object InstagramClient {
                 friendlyName = "PolarisStoriesV3TrayContainerQuery",
                 variablesJson = """{"data":{"is_following_feed":false}}"""
             )
-            if (gqlRes is InstagramApiResult.Success) {
-                val reels = InstagramWebParser.extractStoryReels(gqlRes.data)
-                if (reels.isNotEmpty() || InstagramWebParser.hasRecognizedStoryTrayContainer(gqlRes.data)) {
-                    return InstagramApiResult.Success(sortStoryReels(reels))
+            when (gqlRes) {
+                is InstagramApiResult.AuthRequired,
+                is InstagramApiResult.ChallengeRequired -> return gqlRes
+                is InstagramApiResult.RateLimited -> {
+                    triggerRateLimitBackoff()
+                    return gqlRes
                 }
+                is InstagramApiResult.Success -> {
+                    val reels = InstagramWebParser.extractStoryReels(gqlRes.data)
+                    if (reels.isNotEmpty() || InstagramWebParser.hasRecognizedStoryTrayContainer(gqlRes.data)) {
+                        return InstagramApiResult.Success(sortStoryReels(reels))
+                    }
+                }
+                is InstagramApiResult.Error -> Unit
             }
         }
 
@@ -1148,6 +1162,7 @@ object InstagramClient {
 
         // Fallback 2: GraphQL reels media query if doc_id was discovered
         val cachedDocId = getFreshBootstrap(activeSession.dsUserId)?.storiesMediaDocId.orEmpty()
+            .ifBlank { getCachedDocIds(activeSession.dsUserId).storiesMedia }
         if (cachedDocId.isNotBlank()) {
             val vars = JSONObject().apply {
                 put("reel_ids_arr", org.json.JSONArray().put(userId))
@@ -1185,7 +1200,8 @@ object InstagramClient {
             res is InstagramApiResult.Success -> InstagramApiResult.Success(primaryItems)
             fbRes is InstagramApiResult.Success -> InstagramApiResult.Success(fbItems)
             res is InstagramApiResult.Error -> res
-            else -> fbRes as? InstagramApiResult.Error ?: InstagramApiResult.Error("Stories unavailable.")
+            fbRes is InstagramApiResult.Error -> fbRes
+            else -> InstagramApiResult.Error("Stories unavailable.")
         }
     }
 
@@ -1450,9 +1466,9 @@ object InstagramClient {
             }
         }
 
-        // If looking up "me" and info endpoint failed, try current_user
+        // If looking up "me" and info endpoint failed, try current_user directly without repeating /info/
         if (isOwnProfile) {
-            when (val meRes = fetchCurrentUser(activeSession)) {
+            when (val meRes = fetchCurrentUser(activeSession, skipInfoEndpoint = directUserId.isNotBlank())) {
                 is InstagramApiResult.ChallengeRequired -> return meRes
                 is InstagramApiResult.AuthRequired -> lastAuthIssue = meRes
                 is InstagramApiResult.RateLimited -> lastRateLimitIssue = meRes
@@ -1946,7 +1962,10 @@ object InstagramClient {
                 return InstagramApiResult.Success(brReels)
             }
         }
-        return res as InstagramApiResult.Error
+        return when (res) {
+            is InstagramApiResult.Error -> res
+            else -> InstagramApiResult.Error("Could not load reels.")
+        }
     }
 
     private fun shortcodeToMediaId(shortcode: String): String? {
@@ -1966,7 +1985,9 @@ object InstagramClient {
     private fun isSaveResponseSuccess(json: JSONObject): Boolean {
         val status = json.optString("status").trim().lowercase(Locale.US)
         if (status == "ok") return true
-        if (status == "fail" || json.optBoolean("spam", false)) return false
+        if (status == "fail" || json.optBoolean("spam", false) || json.optBoolean("require_login", false)) return false
+        val errorsArr = json.optJSONArray("errors")
+        if (errorsArr != null && errorsArr.length() > 0 && json.optJSONObject("data") == null) return false
         val msg = json.optString("message").lowercase(Locale.US)
         if (msg.contains("error") || msg.contains("fail") || msg.contains("unable") || msg.contains("not found")) {
             return false
@@ -1978,7 +1999,7 @@ object InstagramClient {
         if (dataObj != null && (dataObj.has("save_media") || dataObj.has("unsave_media") || dataObj.has("xdt_save_media"))) {
             return true
         }
-        return status.isBlank() && msg.isBlank() && json.length() > 0
+        return false
     }
 
     suspend fun toggleSavePost(
@@ -2203,7 +2224,11 @@ object InstagramClient {
                         ) {
                             return@use BootstrapFetchResult.ChallengeRequired(finalUrl)
                         }
+                        if (response.code == 401 || response.code == 403) {
+                            return@use BootstrapFetchResult.AuthRequired("Session expired. Please sign in again.")
+                        }
                         if (response.code == 429) {
+                            triggerRateLimitBackoff()
                             return@use BootstrapFetchResult.RateLimited("Instagram rate limit reached. Please wait a moment before retrying.")
                         }
                         if (response.code !in 200..299) {
@@ -2277,6 +2302,9 @@ object InstagramClient {
                         finalUrl.contains("/checkpoint", ignoreCase = true)
                     ) {
                         return@use InstagramApiResult.ChallengeRequired(challengeUrl = finalUrl)
+                    }
+                    if (response.code == 401 || response.code == 403) {
+                        return@use InstagramApiResult.AuthRequired()
                     }
                     if (response.code == 429) {
                         triggerRateLimitBackoff()
@@ -2367,6 +2395,14 @@ object InstagramClient {
         ) {
             return@withContext primary
         }
+        // Only retry alternate endpoint for transport/404-like errors, not explicit GraphQL schema/query errors
+        if (primary is InstagramApiResult.Error &&
+            (primary.message.contains("doc_id", ignoreCase = true) ||
+                primary.message.contains("persisted query", ignoreCase = true) ||
+                primary.message.contains("variable", ignoreCase = true))
+        ) {
+            return@withContext primary
+        }
         val secondary = postTo("$BASE_URL/api/graphql")
         if (secondary is InstagramApiResult.Error) primary else secondary
     }
@@ -2447,7 +2483,7 @@ object InstagramClient {
         val waitMs = synchronized(throttleLock) {
             val now = System.currentTimeMillis()
             val minNextFromInterval = lastHighPriorityAtMs.get() + MIN_HIGH_PRIORITY_INTERVAL_MS
-            val target = maxOf(now, minNextFromInterval)
+            val target = maxOf(now, minNextFromInterval, rateLimitBackoffUntilMs)
             lastHighPriorityAtMs.set(target)
             (target - now).coerceAtLeast(0L)
         }
@@ -2577,7 +2613,16 @@ object InstagramClient {
             ?: parseNdjsonResponse(normalized)
             ?: return InstagramApiResult.Error("Could not parse Instagram response.")
         val message = json.optString("message").lowercase(Locale.US)
-        if (message.contains("challenge_required") || message.contains("checkpoint_required") || json.optBoolean("checkpoint", false)) {
+        val errorsFirstMsg = json.optJSONArray("errors")
+            ?.optJSONObject(0)
+            ?.optString("message")
+            ?.lowercase(Locale.US)
+            .orEmpty()
+        val combinedMessage = listOf(message, errorsFirstMsg).filter { it.isNotBlank() }.joinToString(" ")
+        if (combinedMessage.contains("challenge_required") ||
+            combinedMessage.contains("checkpoint_required") ||
+            json.optBoolean("checkpoint", false)
+        ) {
             val rawChallengeUrl = json.optString("checkpoint_url")
                 .ifBlank { json.optJSONObject("challenge")?.optString("url").orEmpty() }
             val resolvedUrl = when {
@@ -2587,10 +2632,13 @@ object InstagramClient {
             }
             return InstagramApiResult.ChallengeRequired(challengeUrl = resolvedUrl)
         }
-        if (message.contains("login_required") || json.optBoolean("require_login", false)) {
+        if (combinedMessage.contains("login_required") ||
+            combinedMessage.contains("not logged in") ||
+            json.optBoolean("require_login", false)
+        ) {
             return InstagramApiResult.AuthRequired()
         }
-        if (message.contains("please wait a few minutes") || message.contains("rate limit")) {
+        if (combinedMessage.contains("please wait a few minutes") || combinedMessage.contains("rate limit")) {
             return InstagramApiResult.RateLimited()
         }
         if (statusCode == 401 || statusCode == 403) {

@@ -119,17 +119,118 @@ internal fun InstagramProfileSkeleton(
                 )
             }
 
-            // Capsule tab bar placeholder
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .homeShimmerBackground(phaseProvider, 3, baseColor, highlightColor, isRtl)
-            )
+            // Flat underline tab bar placeholder matching InstagramProfileScreen
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(2) { idx ->
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .homeShimmerBackground(phaseProvider, idx + 3, baseColor, highlightColor, isRtl)
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.5f)
+                        .height(3.dp)
+                        .homeShimmerBackground(phaseProvider, 3, baseColor, highlightColor, isRtl)
+                )
+            }
         }
 
         InstagramGridSkeleton(tileCount = 12)
+    }
+}
+
+/**
+ * Lightweight skeleton matching Instagram feed post cards (avatar + handle + 4:5 media + action row).
+ */
+@Composable
+internal fun InstagramFeedSkeleton(
+    cardCount: Int = 2,
+    modifier: Modifier = Modifier
+) {
+    val wavePhase = rememberHomeSkeletonWavePhase(active = true)
+    val phaseProvider = { wavePhase.value }
+    val (baseColor, highlightColor) = rememberHomeShimmerColors()
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        repeat(cardCount) { idx ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .homeShimmerBackground(phaseProvider, idx, baseColor, highlightColor, isRtl)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(120.dp)
+                                .height(13.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .homeShimmerBackground(phaseProvider, idx + 1, baseColor, highlightColor, isRtl)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(54.dp)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .homeShimmerBackground(phaseProvider, idx + 2, baseColor, highlightColor, isRtl)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(4f / 5f)
+                        .homeShimmerBackground(phaseProvider, idx + 1, baseColor, highlightColor, isRtl)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    repeat(3) { col ->
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .homeShimmerBackground(phaseProvider, idx + col + 2, baseColor, highlightColor, isRtl)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

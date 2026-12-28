@@ -443,7 +443,45 @@ internal fun InstagramTapToPlayVideoBox(
             }
         }
 
-        // Mute toggle (only after playback starts)
+        // Bottom 48.dp scrub gesture zone placed behind the mute button so taps on Mute are never intercepted
+        if (showVideoSurface && videoDurMs > 0L) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .align(Alignment.BottomCenter)
+                    .pointerInput(postId, item.id, videoDurMs) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / containerWidthPx).coerceIn(0f, 1f)
+                            seekRequestMs = (frac * videoDurMs).toLong()
+                            videoPosMs = (frac * videoDurMs).toLong()
+                        }
+                    }
+                    .pointerInput(postId, item.id, videoDurMs) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                isScrubbing = true
+                                scrubFraction = (offset.x / containerWidthPx).coerceIn(0f, 1f)
+                            },
+                            onDragEnd = {
+                                val targetMs = (scrubFraction * videoDurMs).toLong().coerceIn(0L, videoDurMs)
+                                seekRequestMs = targetMs
+                                videoPosMs = targetMs
+                                isScrubbing = false
+                            },
+                            onDragCancel = {
+                                isScrubbing = false
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                scrubFraction = (change.position.x / containerWidthPx).coerceIn(0f, 1f)
+                            }
+                        )
+                    }
+            )
+        }
+
+        // Mute toggle (above scrub zone so bottom-right corner remains clickable)
         AnimatedVisibility(
             visible = showVideoSurface,
             enter = scaleIn(initialScale = 0.85f, animationSpec = AppMotion.DefaultFloatSpec) +
@@ -515,44 +553,6 @@ internal fun InstagramTapToPlayVideoBox(
             }
         }
 
-        // Bottom 48.dp scrub gesture zone (horizontal drag or tap along bottom of video)
-        if (showVideoSurface && videoDurMs > 0L) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .align(Alignment.BottomCenter)
-                    .pointerInput(postId, item.id, videoDurMs) {
-                        detectTapGestures { offset ->
-                            val frac = (offset.x / containerWidthPx).coerceIn(0f, 1f)
-                            seekRequestMs = (frac * videoDurMs).toLong()
-                            videoPosMs = (frac * videoDurMs).toLong()
-                        }
-                    }
-                    .pointerInput(postId, item.id, videoDurMs) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                isScrubbing = true
-                                scrubFraction = (offset.x / containerWidthPx).coerceIn(0f, 1f)
-                            },
-                            onDragEnd = {
-                                val targetMs = (scrubFraction * videoDurMs).toLong().coerceIn(0L, videoDurMs)
-                                seekRequestMs = targetMs
-                                videoPosMs = targetMs
-                                isScrubbing = false
-                            },
-                            onDragCancel = {
-                                isScrubbing = false
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                scrubFraction = (change.position.x / containerWidthPx).coerceIn(0f, 1f)
-                            }
-                        )
-                    }
-            )
-        }
-
         // Thin playback progress bar pinned to the very bottom edge
         if (showVideoSurface) {
             Box(
@@ -596,6 +596,7 @@ internal fun InstagramPostCard(
     onOpenMedia: (InstagramPost) -> Unit,
     onToggleBookmark: (InstagramPost) -> Unit,
     onUpgradeMedia: (InstagramPost) -> Unit = {},
+    hasUnseenStory: Boolean = post.owner.hasActiveStory,
     modifier: Modifier = Modifier
 ) {
     val isBetaPrivacy = LocalBetaTestPrivacy.current
@@ -637,7 +638,7 @@ internal fun InstagramPostCard(
                 fallbackText = post.owner.username,
                 size = 38.dp,
                 hasActiveStory = post.owner.hasActiveStory,
-                hasUnseenStory = post.owner.hasActiveStory,
+                hasUnseenStory = hasUnseenStory,
                 colors = colors,
                 blurImages = shouldBlur
             )
@@ -1172,86 +1173,6 @@ internal fun InstagramNoticeCard(
     }
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-internal fun InstagramProfileLookupSheet(
-    colors: SettingsColors,
-    onOpenUsername: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var input by remember { mutableStateOf("") }
-    val (cleanUsername, validationStatus) = remember(input) {
-        InstagramClient.validateProfileInput(input)
-    }
-    val errorText = when (validationStatus) {
-        InstagramClient.ProfileInputValidation.MEDIA_URL -> stringResource(R.string.instagram_lookup_invalid_media)
-        InstagramClient.ProfileInputValidation.INVALID_CHARS -> stringResource(R.string.instagram_lookup_invalid_chars)
-        else -> null
-    }
-
-    SettingsModalBottomSheet(
-        title = stringResource(R.string.instagram_lookup_title),
-        subtitle = stringResource(R.string.instagram_lookup_hint),
-        onDismissRequest = onDismiss,
-        colors = colors
-    ) {
-        OutlinedTextField(
-            value = input,
-            onValueChange = { input = it },
-            singleLine = true,
-            isError = errorText != null,
-            supportingText = errorText?.let { msg ->
-                { Text(text = msg, color = colors.danger, fontSize = 11.5.sp) }
-            },
-            placeholder = { Text(stringResource(R.string.instagram_lookup_placeholder), color = colors.textSecondary) },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = colors.textPrimary,
-                unfocusedTextColor = colors.textPrimary,
-                focusedBorderColor = colors.textPrimary,
-                unfocusedBorderColor = colors.divider,
-                focusedContainerColor = colors.buttonContainer,
-                unfocusedContainerColor = colors.buttonContainer
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(
-                onGo = {
-                    if (cleanUsername.isNotBlank()) {
-                        onOpenUsername(cleanUsername)
-                        onDismiss()
-                    }
-                }
-            ),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().testTag("instagram_profile_lookup_input")
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Button(
-            onClick = {
-                if (cleanUsername.isNotBlank()) {
-                    onOpenUsername(cleanUsername)
-                    onDismiss()
-                }
-            },
-            enabled = cleanUsername.isNotBlank(),
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.primaryButtonBg,
-                contentColor = colors.primaryButtonText
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("instagram_profile_lookup_go_button")
-        ) {
-            Text(
-                text = if (cleanUsername.isNotBlank()) "Open @$cleanUsername" else stringResource(R.string.instagram_lookup_open),
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-    }
-}
-
 private enum class CloudSessionDialogMode {
     RESTORE_LEGACY_PASSPHRASE
 }
@@ -1272,9 +1193,11 @@ internal fun InstagramAccountSheet(
     onAutoRestoreFromCloud: (suspend () -> Result<InstagramSession>)? = null,
     onRestoreFromCloud: (suspend (String) -> Result<InstagramSession>)? = null,
     onRemoveFromCloud: (suspend () -> Result<Unit>)? = null,
-    onCloudSessionRestored: ((InstagramSession) -> Unit)? = null
+    onCloudSessionRestored: ((InstagramSession) -> Unit)? = null,
+    blurCovers: Boolean = false
 ) {
     val isBetaPrivacy = LocalBetaTestPrivacy.current
+    val shouldBlurAvatar = blurCovers || isBetaPrivacy
     val scope = rememberCoroutineScope()
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showRemoveCloudConfirm by remember { mutableStateOf(false) }
@@ -1319,7 +1242,7 @@ internal fun InstagramAccountSheet(
                         hasActiveStory = false,
                         hasUnseenStory = false,
                         colors = colors,
-                        blurImages = isBetaPrivacy
+                        blurImages = shouldBlurAvatar
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1491,23 +1414,13 @@ internal fun InstagramAccountSheet(
                 }
             }
             AnimatedContent(
-                targetState = cloudStatus,
-                transitionSpec = {
-                    androidx.compose.animation.ContentTransform(
-                        targetContentEnter = androidx.compose.animation.slideInHorizontally(
-                            animationSpec = AppMotion.DefaultIntOffsetSpec
-                        ) { width -> (width * AppMotion.HeaderSearchSlideOffsetFraction).toInt() } + AppMotion.DefaultFadeIn,
-                        initialContentExit = androidx.compose.animation.slideOutHorizontally(
-                            animationSpec = AppMotion.DefaultIntOffsetSpec
-                        ) { width -> -(width * AppMotion.HeaderSearchCounterSlideFraction).toInt() } + AppMotion.DefaultFadeOut,
-                        sizeTransform = androidx.compose.animation.SizeTransform(clip = false)
-                    )
-                },
+                targetState = !cloudStatus.isNullOrBlank(),
+                transitionSpec = AppMotion.horizontalBoolStateTransitionSpec(),
                 label = "ig_cloud_status"
-            ) { statusText ->
-                if (!statusText.isNullOrBlank()) {
+            ) { hasStatus ->
+                if (hasStatus) {
                     Text(
-                        text = statusText,
+                        text = cloudStatus.orEmpty(),
                         color = if (cloudStatusIsError) colors.danger else colors.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp)
@@ -1757,6 +1670,8 @@ internal fun formatInstagramRelativeTime(takenAtSeconds: Long): String {
         mins < 60 -> "${mins}m"
         hours < 24 -> "${hours}h"
         days < 7 -> "${days}d"
-        else -> "${days / 7}w"
+        days < 30 -> "${days / 7}w"
+        days < 365 -> "${days / 30}mo"
+        else -> "${days / 365}y"
     }
 }

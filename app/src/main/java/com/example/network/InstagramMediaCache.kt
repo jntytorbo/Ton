@@ -14,6 +14,10 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.ui.components.OkHttpMediaDataSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -58,6 +62,8 @@ object InstagramMediaCache {
         "dl"
     )
 
+    private val cacheCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Volatile
     private var videoCache: SimpleCache? = null
 
@@ -74,15 +80,17 @@ object InstagramMediaCache {
         }.getOrNull()
     }
 
-    @Synchronized
     fun clearVideoCache(context: Context) {
-        runCatching {
-            videoCache?.release()
+        val appCtx = context.applicationContext
+        val oldCache = synchronized(this) {
+            videoCache.also { videoCache = null }
         }
-        videoCache = null
-        runCatching {
-            val dir = File(context.applicationContext.cacheDir, VIDEO_CACHE_DIR)
-            if (dir.exists()) dir.deleteRecursively()
+        cacheCleanupScope.launch {
+            runCatching { oldCache?.release() }
+            runCatching {
+                val dir = File(appCtx.cacheDir, VIDEO_CACHE_DIR)
+                if (dir.exists()) dir.deleteRecursively()
+            }
         }
     }
 
@@ -116,15 +124,9 @@ object InstagramMediaCache {
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
             .setCacheKeyFactory(CacheKeyFactory { dataSpec ->
-                val uri = dataSpec.uri
-                val base = stableVideoCacheKey(uri.toString())
-                if (dataSpec.position > 0L || dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
-                    // Range requests are handled natively by SimpleCache per resource key;
-                    // keep the canonical resource key so byte spans coalesce smoothly.
-                    base
-                } else {
-                    base
-                }
+                // Range requests are handled natively by SimpleCache per resource key;
+                // keep the canonical resource key so byte spans coalesce smoothly.
+                stableVideoCacheKey(dataSpec.uri.toString())
             })
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
