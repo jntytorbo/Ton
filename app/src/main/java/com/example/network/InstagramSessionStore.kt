@@ -31,6 +31,7 @@ import javax.crypto.spec.GCMParameterSpec
 object InstagramSessionStore {
     private const val PREFS_NAME = "ig_encrypted_session_prefs"
     private const val KEY_PAYLOAD = "encrypted_session_v1"
+    private const val KEY_ACCOUNTS_PAYLOAD = "encrypted_accounts_v2"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "goony_ig_session_aes_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -46,6 +47,9 @@ object InstagramSessionStore {
 
     private val _session = MutableStateFlow(InstagramSession())
     val session: StateFlow<InstagramSession> = _session.asStateFlow()
+
+    private val _accounts = MutableStateFlow<List<InstagramSession>>(emptyList())
+    val accounts: StateFlow<List<InstagramSession>> = _accounts.asStateFlow()
 
     @Volatile
     private var loadedFromDisk = false
@@ -74,6 +78,24 @@ object InstagramSessionStore {
             if (loadedFromDisk) return _session.value
             loadedFromDisk = true
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val bundleEncoded = prefs.getString(KEY_ACCOUNTS_PAYLOAD, null)?.takeIf { it.isNotBlank() }
+            if (bundleEncoded != null) {
+                val bundleDecrypted = runCatching { decryptString(bundleEncoded) }
+                    .onFailure {
+                        lastStorageError = "Saved Instagram session could not be unlocked. Please sign in again."
+                    }
+                    .getOrNull()
+                if (bundleDecrypted != null) {
+                    val (list, activeId) = decodeAccountsBundle(bundleDecrypted)
+                    if (list.isNotEmpty()) {
+                        val active = list.firstOrNull { it.dsUserId == activeId } ?: list.first()
+                        _accounts.value = list
+                        _session.value = active
+                        lastStorageError = null
+                        return active
+                    }
+                }
+            }
             val encoded = prefs.getString(KEY_PAYLOAD, null)?.takeIf { it.isNotBlank() }
             val decrypted = if (encoded != null) {
                 runCatching { decryptString(encoded) }
@@ -86,11 +108,19 @@ object InstagramSessionStore {
             }
             val parsed = decrypted?.let { decodeSession(it) } ?: InstagramSession()
             if (parsed.isLoggedIn) {
+                _accounts.value = listOf(parsed)
                 lastStorageError = null
+            } else {
+                _accounts.value = emptyList()
             }
             _session.value = parsed
             return parsed
         }
+    }
+
+    fun loadAccounts(context: Context): List<InstagramSession> {
+        load(context)
+        return _accounts.value
     }
 
     /**
@@ -153,30 +183,32 @@ object InstagramSessionStore {
         val normalizedHeader = normalizedMap.entries.joinToString("; ") { (k, v) -> "$k=$v" }
 
         val previous = load(context)
-        val sameUser = previous.dsUserId == dsUserId
+        val matchingAccount = _accounts.value.firstOrNull { it.dsUserId == dsUserId }
+            ?: if (previous.dsUserId == dsUserId) previous else InstagramSession()
+        val sameUser = matchingAccount.dsUserId == dsUserId
         val sanitizedUa = sanitizeWebViewUserAgent(userAgent)
-            ?: previous.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+            ?: matchingAccount.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
 
         val resolvedClaim = extraWwwClaim.trim()
             .takeIf { it.isNotBlank() && it != "0" }
-            ?: if (sameUser) previous.wwwClaim else ""
+            ?: if (sameUser) matchingAccount.wwwClaim else ""
 
         return InstagramSession(
             sessionId = sessionId,
-            csrfToken = normalizedMap["csrftoken"].orEmpty().ifBlank { if (sameUser) previous.csrfToken else "" },
+            csrfToken = normalizedMap["csrftoken"].orEmpty().ifBlank { if (sameUser) matchingAccount.csrfToken else "" },
             dsUserId = dsUserId,
-            mid = normalizedMap["mid"].orEmpty().ifBlank { if (sameUser) previous.mid else "" },
-            igDid = normalizedMap["ig_did"].orEmpty().ifBlank { if (sameUser) previous.igDid else "" },
-            rur = normalizedMap["rur"].orEmpty().ifBlank { if (sameUser) previous.rur else "" },
+            mid = normalizedMap["mid"].orEmpty().ifBlank { if (sameUser) matchingAccount.mid else "" },
+            igDid = normalizedMap["ig_did"].orEmpty().ifBlank { if (sameUser) matchingAccount.igDid else "" },
+            rur = normalizedMap["rur"].orEmpty().ifBlank { if (sameUser) matchingAccount.rur else "" },
             wwwClaim = resolvedClaim,
-            ajaxRolloutHash = ajaxRolloutHash.trim().ifBlank { if (sameUser) previous.ajaxRolloutHash else "" },
-            fbDtsg = fbDtsg.trim().ifBlank { if (sameUser) previous.fbDtsg else "" },
-            lsdToken = lsdToken.trim().ifBlank { if (sameUser) previous.lsdToken else "" },
+            ajaxRolloutHash = ajaxRolloutHash.trim().ifBlank { if (sameUser) matchingAccount.ajaxRolloutHash else "" },
+            fbDtsg = fbDtsg.trim().ifBlank { if (sameUser) matchingAccount.fbDtsg else "" },
+            lsdToken = lsdToken.trim().ifBlank { if (sameUser) matchingAccount.lsdToken else "" },
             rawCookieHeader = normalizedHeader,
             userAgent = sanitizedUa,
-            username = if (sameUser) previous.username else "",
-            fullName = if (sameUser) previous.fullName else "",
-            profilePicUrl = if (sameUser) previous.profilePicUrl else "",
+            username = if (sameUser) matchingAccount.username else "",
+            fullName = if (sameUser) matchingAccount.fullName else "",
+            profilePicUrl = if (sameUser) matchingAccount.profilePicUrl else "",
             savedAtMs = System.currentTimeMillis()
         )
     }
@@ -265,6 +297,45 @@ object InstagramSessionStore {
     fun commitSession(context: Context, session: InstagramSession): InstagramSession {
         persist(context, session)
         return session
+    }
+
+    fun switchAccount(context: Context, dsUserId: String): InstagramSession? {
+        load(context)
+        val target = _accounts.value.firstOrNull { it.dsUserId == dsUserId && it.isLoggedIn } ?: return null
+        if (_session.value.dsUserId == target.dsUserId && _session.value.sessionId == target.sessionId) {
+            return target
+        }
+        runCatching {
+            clearAllInstagramWebCookies(CookieManager.getInstance())
+        }
+        persist(context, target)
+        return target
+    }
+
+    fun removeAccount(context: Context, dsUserId: String): InstagramSession {
+        val appCtx = context.applicationContext
+        load(appCtx)
+        val remaining = _accounts.value.filterNot { it.dsUserId == dsUserId }
+        val wasActive = _session.value.dsUserId == dsUserId
+        if (remaining.isEmpty()) {
+            clearSession(appCtx)
+            return InstagramSession()
+        }
+        val nextActive = if (wasActive) remaining.first() else {
+            remaining.firstOrNull { it.dsUserId == _session.value.dsUserId } ?: remaining.first()
+        }
+        if (wasActive) {
+            runCatching { clearAllInstagramWebCookies(CookieManager.getInstance()) }
+        }
+        synchronized(persistLock) {
+            pendingPersistJob?.cancel()
+            pendingPersistJob = null
+        }
+        _accounts.value = remaining
+        _session.value = nextActive
+        loadedFromDisk = true
+        writeBundleEncryptedToDisk(appCtx, remaining, nextActive, commitSync = true)
+        return nextActive
     }
 
     fun saveWebViewCookies(
@@ -487,6 +558,7 @@ object InstagramSessionStore {
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_PAYLOAD)
+                .remove(KEY_ACCOUNTS_PAYLOAD)
                 .apply()
         }
         synchronized(persistLock) {
@@ -498,6 +570,7 @@ object InstagramSessionStore {
         }
         loadedFromDisk = true
         lastStorageError = null
+        _accounts.value = emptyList()
         _session.value = InstagramSession()
     }
 
@@ -508,28 +581,84 @@ object InstagramSessionStore {
      */
     fun exportCompactSessionJson(session: InstagramSession = _session.value): String {
         if (!session.isLoggedIn) return ""
+        return encodeCompactSessionObject(session).toString()
+    }
+
+    /**
+     * Exports all saved Instagram accounts plus the active account ID as compact v2 JSON
+     * for automatic zero-friction encrypted cloud sync to Supabase.
+     */
+    fun exportCompactAccountsBundleJson(context: Context? = appContextRef?.get()): String {
+        val list = if (context != null) loadAccounts(context) else _accounts.value
+        val activeId = (if (context != null) _session.value.dsUserId else _session.value.dsUserId)
+        val valid = list.filter { it.isLoggedIn }
+        if (valid.isEmpty()) return ""
         return JSONObject().apply {
-            put("sessionId", session.sessionId)
-            put("csrfToken", session.csrfToken)
-            put("dsUserId", session.dsUserId)
-            put("mid", session.mid)
-            put("igDid", session.igDid)
-            put("rur", session.rur)
-            put("userAgent", session.userAgent.take(260))
-            put("username", session.username.take(64))
-            put("fullName", session.fullName.take(120))
-            put("profilePicUrl", session.profilePicUrl.take(512))
-            put("savedAtMs", if (session.savedAtMs > 0L) session.savedAtMs else System.currentTimeMillis())
+            put("version", 2)
+            put("activeDsUserId", activeId.ifBlank { valid.first().dsUserId })
+            put("accounts", JSONArray().apply {
+                valid.forEach { put(encodeCompactSessionObject(it)) }
+            })
         }.toString()
     }
 
     /**
-     * Validates and persists a decrypted Instagram session JSON restored from encrypted Supabase sync.
+     * Validates and persists a decrypted Instagram session JSON (either v2 multi-account bundle
+     * or legacy v1 single-account object) restored from encrypted Supabase sync.
      */
     fun restoreSessionFromJson(context: Context, json: String): InstagramSession? {
-        val parsed = decodeSession(json) ?: return null
+        val appCtx = context.applicationContext
+        appContextRef = WeakReference(appCtx)
+        load(appCtx)
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        val accountsArr = root.optJSONArray("accounts")
+        if (accountsArr != null) {
+            val restoredList = mutableListOf<InstagramSession>()
+            for (i in 0 until accountsArr.length()) {
+                val obj = accountsArr.optJSONObject(i) ?: continue
+                sanitizeRestoredSession(decodeSessionObject(obj))?.let(restoredList::add)
+            }
+            if (restoredList.isEmpty()) return null
+            var merged = _accounts.value.toMutableList()
+            restoredList.forEach { incoming ->
+                val idx = merged.indexOfFirst { it.dsUserId == incoming.dsUserId }
+                if (idx >= 0) {
+                    if (incoming.savedAtMs >= merged[idx].savedAtMs) {
+                        merged[idx] = incoming
+                    }
+                } else {
+                    merged.add(incoming)
+                }
+            }
+            val preferredActiveId = root.optString("activeDsUserId").trim()
+            val targetActive = if (_session.value.isLoggedIn) {
+                merged.firstOrNull { it.dsUserId == _session.value.dsUserId }
+                    ?: merged.firstOrNull { it.dsUserId == preferredActiveId }
+                    ?: merged.first()
+            } else {
+                merged.firstOrNull { it.dsUserId == preferredActiveId } ?: merged.first()
+            }
+            synchronized(persistLock) {
+                pendingPersistJob?.cancel()
+                pendingPersistJob = null
+            }
+            _accounts.value = merged
+            _session.value = targetActive
+            loadedFromDisk = true
+            return if (writeBundleEncryptedToDisk(appCtx, merged, targetActive, commitSync = true)) {
+                targetActive
+            } else {
+                null
+            }
+        }
+        val sanitized = sanitizeRestoredSession(decodeSessionObject(root)) ?: return null
+        return if (persist(appCtx, sanitized)) sanitized else null
+    }
+
+    private fun sanitizeRestoredSession(parsed: InstagramSession?): InstagramSession? {
+        parsed ?: return null
         if (!parsed.isLoggedIn) return null
-        val sanitized = parsed.copy(
+        return parsed.copy(
             rawCookieHeader = "",
             userAgent = parsed.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }.take(260),
             username = parsed.username.trim().take(64),
@@ -539,7 +668,6 @@ object InstagramSessionStore {
             }.orEmpty().take(512),
             savedAtMs = if (parsed.savedAtMs > 0L) parsed.savedAtMs else System.currentTimeMillis()
         )
-        return if (persist(context, sanitized)) sanitized else null
     }
 
     fun sanitizeWebViewUserAgent(rawUa: String?): String? {
@@ -568,31 +696,51 @@ object InstagramSessionStore {
         return result
     }
 
+    private fun upsertAccount(existing: List<InstagramSession>, session: InstagramSession): List<InstagramSession> {
+        if (!session.isLoggedIn) return existing
+        val idx = existing.indexOfFirst { it.dsUserId == session.dsUserId }
+        return if (idx >= 0) {
+            existing.toMutableList().apply { this[idx] = session }
+        } else {
+            existing + session
+        }
+    }
+
     private fun persistAsync(context: Context, session: InstagramSession) {
         val appCtx = context.applicationContext
         appContextRef = WeakReference(appCtx)
         loadedFromDisk = true
+        val updatedList = upsertAccount(_accounts.value, session)
+        _accounts.value = updatedList
         _session.value = session
         synchronized(persistLock) {
             pendingPersistJob?.cancel()
             pendingPersistJob = persistScope.launch {
                 delay(400L)
                 val latest = _session.value
+                val latestList = _accounts.value
                 if (!latest.isLoggedIn || latest.sessionId != session.sessionId) return@launch
-                writeEncryptedToDisk(appCtx, latest)
+                writeBundleEncryptedToDisk(appCtx, latestList, latest, commitSync = false)
             }
         }
     }
 
-    private fun writeEncryptedToDisk(appCtx: Context, session: InstagramSession): Boolean {
-        val encodedJson = encodeSession(session)
+    private fun writeBundleEncryptedToDisk(
+        appCtx: Context,
+        accountsList: List<InstagramSession>,
+        activeSession: InstagramSession,
+        commitSync: Boolean
+    ): Boolean {
         val saved = runCatching {
-            val encrypted = encryptString(encodedJson)
-            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val activeJson = encodeSession(activeSession)
+            val bundleJson = encodeAccountsBundle(accountsList, activeSession.dsUserId)
+            val encryptedActive = encryptString(activeJson)
+            val encryptedBundle = encryptString(bundleJson)
+            val editor = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_PAYLOAD, encrypted)
-                .apply()
-            true
+                .putString(KEY_PAYLOAD, encryptedActive)
+                .putString(KEY_ACCOUNTS_PAYLOAD, encryptedBundle)
+            if (commitSync) editor.commit() else { editor.apply(); true }
         }.getOrElse {
             lastStorageError = "Failed to encrypt Instagram session on this device."
             false
@@ -610,26 +758,31 @@ object InstagramSessionStore {
             pendingPersistJob?.cancel()
             pendingPersistJob = null
         }
-        val encodedJson = encodeSession(session)
-        val saved = runCatching {
-            val encrypted = encryptString(encodedJson)
-            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_PAYLOAD, encrypted)
-                .commit()
-        }.getOrElse {
-            lastStorageError = "Failed to encrypt Instagram session on this device."
-            false
-        }
-        if (saved) {
-            lastStorageError = null
-        }
+        val updatedList = upsertAccount(_accounts.value, session)
+        val saved = writeBundleEncryptedToDisk(appCtx, updatedList, session, commitSync = true)
         loadedFromDisk = true
+        _accounts.value = updatedList
         _session.value = session
         return saved
     }
 
-    private fun encodeSession(session: InstagramSession): String {
+    private fun encodeCompactSessionObject(session: InstagramSession): JSONObject {
+        return JSONObject().apply {
+            put("sessionId", session.sessionId)
+            put("csrfToken", session.csrfToken)
+            put("dsUserId", session.dsUserId)
+            put("mid", session.mid)
+            put("igDid", session.igDid)
+            put("rur", session.rur)
+            put("userAgent", session.userAgent.take(260))
+            put("username", session.username.take(64))
+            put("fullName", session.fullName.take(120))
+            put("profilePicUrl", session.profilePicUrl.take(512))
+            put("savedAtMs", if (session.savedAtMs > 0L) session.savedAtMs else System.currentTimeMillis())
+        }
+    }
+
+    private fun encodeSessionObject(session: InstagramSession): JSONObject {
         return JSONObject().apply {
             put("sessionId", session.sessionId)
             put("csrfToken", session.csrfToken)
@@ -647,31 +800,59 @@ object InstagramSessionStore {
             put("fullName", session.fullName)
             put("profilePicUrl", session.profilePicUrl)
             put("savedAtMs", session.savedAtMs)
+        }
+    }
+
+    private fun encodeSession(session: InstagramSession): String = encodeSessionObject(session).toString()
+
+    private fun encodeAccountsBundle(list: List<InstagramSession>, activeDsUserId: String): String {
+        return JSONObject().apply {
+            put("version", 2)
+            put("activeDsUserId", activeDsUserId)
+            put("accounts", JSONArray().apply {
+                list.filter { it.isLoggedIn }.forEach { put(encodeSessionObject(it)) }
+            })
         }.toString()
     }
 
-    private fun decodeSession(json: String): InstagramSession? {
+    private fun decodeAccountsBundle(json: String): Pair<List<InstagramSession>, String> {
         return runCatching {
-            val obj = JSONObject(json)
-            InstagramSession(
-                sessionId = obj.optString("sessionId"),
-                csrfToken = obj.optString("csrfToken"),
-                dsUserId = obj.optString("dsUserId"),
-                mid = obj.optString("mid"),
-                igDid = obj.optString("igDid"),
-                rur = obj.optString("rur"),
-                wwwClaim = obj.optString("wwwClaim"),
-                ajaxRolloutHash = obj.optString("ajaxRolloutHash"),
-                fbDtsg = obj.optString("fbDtsg"),
-                lsdToken = obj.optString("lsdToken"),
-                rawCookieHeader = obj.optString("rawCookieHeader"),
-                userAgent = obj.optString("userAgent").ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT },
-                username = obj.optString("username"),
-                fullName = obj.optString("fullName"),
-                profilePicUrl = obj.optString("profilePicUrl"),
-                savedAtMs = obj.optLong("savedAtMs", 0L)
-            )
-        }.getOrNull()
+            val root = JSONObject(json)
+            val activeId = root.optString("activeDsUserId")
+            val arr = root.optJSONArray("accounts") ?: return@runCatching emptyList<InstagramSession>() to ""
+            val list = mutableListOf<InstagramSession>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val s = decodeSessionObject(obj)
+                if (s.isLoggedIn) list.add(s)
+            }
+            list.distinctBy { it.dsUserId } to activeId
+        }.getOrDefault(emptyList<InstagramSession>() to "")
+    }
+
+    private fun decodeSessionObject(obj: JSONObject): InstagramSession {
+        return InstagramSession(
+            sessionId = obj.optString("sessionId"),
+            csrfToken = obj.optString("csrfToken"),
+            dsUserId = obj.optString("dsUserId"),
+            mid = obj.optString("mid"),
+            igDid = obj.optString("igDid"),
+            rur = obj.optString("rur"),
+            wwwClaim = obj.optString("wwwClaim"),
+            ajaxRolloutHash = obj.optString("ajaxRolloutHash"),
+            fbDtsg = obj.optString("fbDtsg"),
+            lsdToken = obj.optString("lsdToken"),
+            rawCookieHeader = obj.optString("rawCookieHeader"),
+            userAgent = obj.optString("userAgent").ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT },
+            username = obj.optString("username"),
+            fullName = obj.optString("fullName"),
+            profilePicUrl = obj.optString("profilePicUrl"),
+            savedAtMs = obj.optLong("savedAtMs", 0L)
+        )
+    }
+
+    private fun decodeSession(json: String): InstagramSession? {
+        return runCatching { decodeSessionObject(JSONObject(json)) }.getOrNull()
     }
 
     @Synchronized

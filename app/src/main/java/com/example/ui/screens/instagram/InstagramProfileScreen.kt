@@ -346,22 +346,40 @@ fun InstagramProfileScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(16.dp)
                                         ) {
+                                            val trayStoryReel = remember(hubState.storyReels, user.id) {
+                                                hubState.storyReels.firstOrNull { it.user.id == user.id }
+                                            }
+                                            val profileStoryReel = profileState.storyReel ?: trayStoryReel
+                                            val hasStory = user.hasActiveStory ||
+                                                (profileStoryReel != null &&
+                                                    (profileStoryReel.items.isNotEmpty() || profileStoryReel.latestReelMedia > 0L))
+                                            val hasUnseenStory = trayStoryReel?.hasUnseen
+                                                ?: profileStoryReel?.hasUnseen
+                                                ?: hasStory
+                                            val storyLabel = stringResource(R.string.instagram_profile_story_cd)
                                             Box(
-                                                modifier = if (user.hasActiveStory) {
-                                                    Modifier.clickable { igViewModel.openStoryForUser(user) }
+                                                modifier = if (hasStory) {
+                                                    Modifier
+                                                        .testTag("instagram_profile_story_avatar")
+                                                        .clickable(
+                                                            onClickLabel = storyLabel,
+                                                            onClick = {
+                                                                igViewModel.openStoryForUser(
+                                                                    user = user.copy(hasActiveStory = true),
+                                                                    existingReel = profileStoryReel
+                                                                )
+                                                            }
+                                                        )
                                                 } else {
                                                     Modifier
                                                 }
                                             ) {
-                                                val profileStoryReel = remember(hubState.storyReels, user.id) {
-                                                    hubState.storyReels.firstOrNull { it.user.id == user.id }
-                                                }
                                                 InstagramAvatarWithRing(
                                                     imageUrl = user.profilePicUrl,
                                                     fallbackText = user.username,
                                                     size = 76.dp,
-                                                    hasActiveStory = user.hasActiveStory,
-                                                    hasUnseenStory = profileStoryReel?.hasUnseen ?: user.hasActiveStory,
+                                                    hasActiveStory = hasStory,
+                                                    hasUnseenStory = hasUnseenStory,
                                                     colors = colors,
                                                     blurImages = appSettings.blurCovers || isBetaPrivacy
                                                 )

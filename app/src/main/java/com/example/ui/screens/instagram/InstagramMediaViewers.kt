@@ -191,6 +191,7 @@ private fun resolveLoginEntryUrl(rawInitialUrl: String): String {
 internal fun InstagramLoginSheet(
     colors: SettingsColors,
     initialUrl: String = InstagramClient.LOGIN_URL,
+    clearCookiesBeforeLogin: Boolean = false,
     onSessionCaptured: (InstagramSession) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -212,11 +213,15 @@ internal fun InstagramLoginSheet(
     var pageFinishTick by remember { mutableIntStateOf(0) }
     var autoSplashRecoveryCount by remember { mutableIntStateOf(0) }
     var currentUrl by remember { mutableStateOf(resolveLoginEntryUrl(initialUrl)) }
-    var initialSessionId by remember {
+    var initialSessionId by remember(clearCookiesBeforeLogin) {
         mutableStateOf(
-            runCatching {
-                InstagramSessionStore.readMergedWebViewCookies(CookieManager.getInstance())["sessionid"].orEmpty()
-            }.getOrDefault("")
+            if (clearCookiesBeforeLogin) {
+                ""
+            } else {
+                runCatching {
+                    InstagramSessionStore.readMergedWebViewCookies(CookieManager.getInstance())["sessionid"].orEmpty()
+                }.getOrDefault("")
+            }
         )
     }
     var rejectedSessionId by remember { mutableStateOf("") }
@@ -826,6 +831,15 @@ internal fun InstagramLoginSheet(
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
+                            if (clearCookiesBeforeLogin) {
+                                runCatching {
+                                    InstagramSessionStore.clearAllInstagramWebCookies(cm)
+                                    WebStorage.getInstance().deleteAllData()
+                                    clearCache(true)
+                                    clearFormData()
+                                    clearHistory()
+                                }
+                            }
 
                             // Strip Android "; wv" & "Version/x.x" markers so Meta's Comet JS renders
                             // login inputs instead of stalling on the WebView splash gate, while
@@ -1346,7 +1360,7 @@ private fun StoryProgressBars(
     var imageProgress by remember(activeItemId, currentIndex) { mutableFloatStateOf(0f) }
     val latestOnAdvance by rememberUpdatedState(onAdvance)
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val slideOffsetPx = remember(density) { with(density) { 12.dp.toPx() } }
+    val slideOffsetPx = remember(density) { with(density) { 14.dp.toPx() } }
     val entranceProgress = remember(reelKey) { Animatable(0f) }
 
     LaunchedEffect(reelKey, totalCount > 0) {
@@ -1375,8 +1389,8 @@ private fun StoryProgressBars(
             .graphicsLayer {
                 val p = entranceProgress.value
                 alpha = p
-                translationX = slideOffsetPx * (1f - p)
-                scaleX = 0.96f + 0.04f * p
+                translationY = -slideOffsetPx * (1f - p)
+                scaleY = 0.92f + 0.08f * p
             },
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {

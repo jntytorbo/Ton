@@ -12001,8 +12001,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun autoInstagramCloudKey(userId: String): String = "ig-sb-auto-v1:${userId.trim()}"
 
-    private fun computeInstagramSessionFingerprint(session: com.example.network.InstagramSession): String {
-        val raw = "${session.sessionId}|${session.dsUserId}|${session.csrfToken}|${session.username}|${session.fullName}"
+    private fun computeInstagramAccountsFingerprint(
+        activeDsUserId: String,
+        accounts: List<com.example.network.InstagramSession>
+    ): String {
+        val raw = buildString {
+            append("v2|active=").append(activeDsUserId)
+            accounts.filter { it.isLoggedIn }.forEach { s ->
+                append("|").append(s.dsUserId)
+                    .append(':').append(s.sessionId)
+                    .append(':').append(s.csrfToken)
+                    .append(':').append(s.username)
+                    .append(':').append(s.fullName)
+                    .append(':').append(s.profilePicUrl)
+            }
+        }
         return java.security.MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -12026,17 +12039,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return supabasePrefs().getString("sb_instagram_session_enc", "").orEmpty().startsWith("igenc1:")
     }
 
-    fun autoBackupInstagramSessionToSupabase(force: Boolean = false) {
+    fun autoBackupInstagramSessionToSupabase(
+        force: Boolean = false,
+        allowClearWhenEmpty: Boolean = false
+    ) {
         val sbState = _supabaseSyncState.value
         if (!sbState.isAuthenticated || sbState.userId.isBlank()) return
-        val session = com.example.network.InstagramSessionStore.load(getApplication())
-        if (!session.isLoggedIn) return
+        val activeSession = com.example.network.InstagramSessionStore.load(getApplication())
+        val allAccounts = com.example.network.InstagramSessionStore.loadAccounts(getApplication())
+            .filter { it.isLoggedIn }
         if (_instagramCloudSyncStatus.value.isSyncing) return
 
-        val fingerprint = computeInstagramSessionFingerprint(session)
         val prefs = supabasePrefs()
-        val lastHash = prefs.getString("sb_instagram_session_auto_hash", "").orEmpty()
         val hasBackup = prefs.getString("sb_instagram_session_enc", "").orEmpty().startsWith("igenc1:")
+        if (allAccounts.isEmpty()) {
+            if (allowClearWhenEmpty && hasBackup) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    removeInstagramSessionFromSupabase()
+                }
+            }
+            return
+        }
+
+        val fingerprint = computeInstagramAccountsFingerprint(activeSession.dsUserId, allAccounts)
+        val lastHash = prefs.getString("sb_instagram_session_auto_hash", "").orEmpty()
         if (!force && hasBackup && lastHash == fingerprint) {
             refreshInstagramCloudSyncStatus()
             return
@@ -12047,10 +12073,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val res = runCatching {
-                val compactJson = com.example.network.InstagramSessionStore.exportCompactSessionJson(session)
-                require(compactJson.isNotBlank()) { "Sign in to Instagram first." }
+                val bundleJson = com.example.network.InstagramSessionStore.exportCompactAccountsBundleJson(getApplication())
+                require(bundleJson.isNotBlank()) { "Sign in to Instagram first." }
                 val encrypted = com.example.network.InstagramCloudCrypto
-                    .encrypt(compactJson, autoInstagramCloudKey(sbState.userId))
+                    .encrypt(bundleJson, autoInstagramCloudKey(sbState.userId))
                     .getOrThrow()
                 val accessToken = getValidSupabaseAccessToken()
                     ?: throw IllegalStateException("Supabase session expired. Please sign in again.")
@@ -12095,7 +12121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!sbState.isAuthenticated || sbState.userId.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Sign in to Supabase first."))
         }
-        val compactJson = com.example.network.InstagramSessionStore.exportCompactSessionJson()
+        val compactJson = com.example.network.InstagramSessionStore.exportCompactAccountsBundleJson(getApplication())
         if (compactJson.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Sign in to Instagram first."))
         }

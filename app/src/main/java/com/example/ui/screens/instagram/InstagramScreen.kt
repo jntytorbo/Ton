@@ -140,14 +140,16 @@ fun InstagramScreen(
     val state by igViewModel.hubState.collectAsStateWithLifecycle()
     val appSettings by mainViewModel.settings.collectAsStateWithLifecycle()
     val supabaseState by mainViewModel.supabaseSyncState.collectAsStateWithLifecycle()
-    val cloudSyncStatus by mainViewModel.instagramCloudSyncStatus.collectAsStateWithLifecycle()
     val colors = rememberSettingsColors()
     val accent = LocalAccentColor.current
     val context = LocalContext.current
 
     var showLoginSheet by rememberSaveable { mutableStateOf(false) }
     var loginInitialUrl by rememberSaveable { mutableStateOf(InstagramClient.LOGIN_URL) }
+    var loginClearCookies by rememberSaveable { mutableStateOf(false) }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
+    var attemptedAutoCloudRestore by rememberSaveable { mutableStateOf(false) }
+    var skipAutoCloudRestore by rememberSaveable { mutableStateOf(false) }
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var activePostViewerId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -206,16 +208,23 @@ fun InstagramScreen(
     LaunchedEffect(
         state.session.isLoggedIn,
         state.session.sessionId,
+        state.session.dsUserId,
         state.session.username,
+        state.savedAccounts,
         supabaseState.isAuthenticated
     ) {
         if (state.session.isLoggedIn) {
+            skipAutoCloudRestore = false
             igViewModel.ensureInitialLoad()
             if (supabaseState.isAuthenticated) {
                 mainViewModel.autoBackupInstagramSessionToSupabase()
             }
-        } else if (supabaseState.isAuthenticated) {
-            mainViewModel.refreshInstagramCloudSyncStatus()
+        } else if (supabaseState.isAuthenticated && !attemptedAutoCloudRestore && !skipAutoCloudRestore) {
+            attemptedAutoCloudRestore = true
+            val res = mainViewModel.autoRestoreInstagramSessionFromSupabase()
+            res.onSuccess { restored ->
+                igViewModel.onWebSessionCaptured(restored, refreshFeed = true)
+            }
         }
     }
 
@@ -395,6 +404,7 @@ fun InstagramScreen(
                                 actionLabel = stringResource(R.string.instagram_sign_in_web),
                                 onAction = {
                                     loginInitialUrl = InstagramClient.LOGIN_URL
+                                    loginClearCookies = false
                                     showLoginSheet = true
                                 },
                                 colors = colors,
@@ -421,6 +431,7 @@ fun InstagramScreen(
                             onUpgradeMedia = { igViewModel.upgradePostMediaIfNeeded(it) },
                             onReAuth = {
                                 loginInitialUrl = state.feedIssue.challengeUrl.ifBlank { InstagramClient.LOGIN_URL }
+                                loginClearCookies = false
                                 showLoginSheet = true
                             }
                         )
@@ -511,14 +522,18 @@ fun InstagramScreen(
             InstagramLoginSheet(
                 colors = colors,
                 initialUrl = loginInitialUrl,
+                clearCookiesBeforeLogin = loginClearCookies,
                 onSessionCaptured = { captured ->
                     showLoginSheet = false
                     loginInitialUrl = InstagramClient.LOGIN_URL
+                    loginClearCookies = false
+                    skipAutoCloudRestore = false
                     igViewModel.onWebSessionCaptured(captured)
                 },
                 onDismiss = {
                     showLoginSheet = false
                     loginInitialUrl = InstagramClient.LOGIN_URL
+                    loginClearCookies = false
                 }
             )
         }
@@ -527,21 +542,48 @@ fun InstagramScreen(
     if (showAccountSheet) {
         InstagramAccountSheet(
             session = state.session,
+            accounts = state.savedAccounts,
             colors = colors,
-            onSignInWeb = {
+            onSwitchAccount = { dsUserId ->
+                igViewModel.switchAccount(dsUserId)
+                if (supabaseState.isAuthenticated) {
+                    mainViewModel.autoBackupInstagramSessionToSupabase(force = true)
+                }
+            },
+            onAddAccount = {
                 loginInitialUrl = InstagramClient.LOGIN_URL
+                loginClearCookies = true
+                showLoginSheet = true
+            },
+            onRefreshSession = {
+                loginInitialUrl = InstagramClient.LOGIN_URL
+                loginClearCookies = false
                 showLoginSheet = true
             },
             onOpenOwnProfile = onOpenProfile,
-            onSignOut = { igViewModel.signOut() },
+            onRemoveAccount = { dsUserId ->
+                val wasLast = state.savedAccounts.size <= 1
+                if (wasLast) skipAutoCloudRestore = true
+                igViewModel.removeAccount(dsUserId)
+                if (supabaseState.isAuthenticated) {
+                    mainViewModel.autoBackupInstagramSessionToSupabase(
+                        force = true,
+                        allowClearWhenEmpty = true
+                    )
+                }
+            },
+            onSignOut = {
+                val wasLast = state.savedAccounts.size <= 1
+                if (wasLast) skipAutoCloudRestore = true
+                igViewModel.signOut()
+                if (supabaseState.isAuthenticated) {
+                    mainViewModel.autoBackupInstagramSessionToSupabase(
+                        force = true,
+                        allowClearWhenEmpty = true
+                    )
+                }
+            },
             onDismiss = { showAccountSheet = false },
-            isSupabaseAuthenticated = supabaseState.isAuthenticated,
-            cloudSyncStatus = cloudSyncStatus,
-            onRetryAutoBackup = { mainViewModel.autoBackupInstagramSessionToSupabase(force = true) },
-            onAutoRestoreFromCloud = { mainViewModel.autoRestoreInstagramSessionFromSupabase() },
-            onRestoreFromCloud = { passphrase -> mainViewModel.restoreInstagramSessionFromSupabase(passphrase) },
-            onRemoveFromCloud = { mainViewModel.removeInstagramSessionFromSupabase() },
-            onCloudSessionRestored = { restored -> igViewModel.onWebSessionCaptured(restored, refreshFeed = true) },
             blurCovers = appSettings.blurCovers
         )
     }

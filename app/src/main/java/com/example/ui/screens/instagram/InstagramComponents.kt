@@ -1343,112 +1343,164 @@ internal fun InstagramNoticeCard(
     }
 }
 
-private enum class CloudSessionDialogMode {
-    RESTORE_LEGACY_PASSPHRASE
-}
-
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun InstagramAccountSheet(
     session: InstagramSession,
+    accounts: List<InstagramSession>,
     colors: SettingsColors,
-    onSignInWeb: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onAddAccount: () -> Unit,
+    onRefreshSession: () -> Unit,
     onOpenOwnProfile: (String) -> Unit,
+    onRemoveAccount: (String) -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit,
-    isSupabaseAuthenticated: Boolean = false,
-    cloudSyncStatus: com.example.ui.MainViewModel.InstagramCloudSyncStatus =
-        com.example.ui.MainViewModel.InstagramCloudSyncStatus(),
-    onRetryAutoBackup: (() -> Unit)? = null,
-    onAutoRestoreFromCloud: (suspend () -> Result<InstagramSession>)? = null,
-    onRestoreFromCloud: (suspend (String) -> Result<InstagramSession>)? = null,
-    onRemoveFromCloud: (suspend () -> Result<Unit>)? = null,
-    onCloudSessionRestored: ((InstagramSession) -> Unit)? = null,
     blurCovers: Boolean = false
 ) {
+    val accent = com.example.ui.theme.LocalAccentColor.current
     val isBetaPrivacy = LocalBetaTestPrivacy.current
     val shouldBlurAvatar = blurCovers || isBetaPrivacy
-    val scope = rememberCoroutineScope()
     var showSignOutConfirm by remember { mutableStateOf(false) }
-    var showRemoveCloudConfirm by remember { mutableStateOf(false) }
-    var cloudDialogMode by remember { mutableStateOf<CloudSessionDialogMode?>(null) }
-    var cloudPassphrase by remember { mutableStateOf("") }
-    var cloudBusy by remember { mutableStateOf(false) }
-    var cloudStatus by remember { mutableStateOf<String?>(null) }
-    var cloudStatusIsError by remember { mutableStateOf(false) }
-    var localHasCloudBackup by remember(cloudSyncStatus.hasCloudBackup) {
-        mutableStateOf(cloudSyncStatus.hasCloudBackup)
-    }
-    var passphraseVisible by remember { mutableStateOf(false) }
+    var accountPendingRemoval by remember { mutableStateOf<InstagramSession?>(null) }
 
-    val savedAgeLabel = remember(session.savedAtMs) {
-        if (session.savedAtMs > 0L) formatInstagramRelativeTime(session.savedAtMs / 1000L) else ""
+    val validAccounts = remember(accounts, session) {
+        val list = accounts.filter { it.isLoggedIn }
+        if (list.isNotEmpty()) list else if (session.isLoggedIn) listOf(session) else emptyList()
+    }
+
+    val subtitleText = when {
+        validAccounts.size > 1 -> stringResource(R.string.instagram_accounts_count_fmt, validAccounts.size)
+        session.isLoggedIn && session.username.isNotBlank() -> "@${session.username}"
+        session.isLoggedIn -> stringResource(R.string.instagram_session_active)
+        else -> stringResource(R.string.instagram_not_signed_in)
     }
 
     SettingsModalBottomSheet(
         title = stringResource(R.string.instagram_account_title),
-        subtitle = if (session.isLoggedIn) {
-            if (session.username.isNotBlank()) "@${session.username}" else stringResource(R.string.instagram_session_active)
-        } else {
-            stringResource(R.string.instagram_not_signed_in)
-        },
+        subtitle = subtitleText,
         onDismissRequest = onDismiss,
         colors = colors
     ) {
-        if (session.isLoggedIn) {
-            GroupedCard(
-                colors = colors,
-                contentPadding = PaddingValues(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    InstagramAvatarWithRing(
-                        imageUrl = session.profilePicUrl,
-                        fallbackText = session.username.ifBlank { session.dsUserId },
-                        size = 48.dp,
-                        hasActiveStory = false,
-                        hasUnseenStory = false,
-                        colors = colors,
-                        blurImages = shouldBlurAvatar
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = session.fullName.ifBlank {
-                                if (session.username.isNotBlank()) "@${session.username}" else stringResource(R.string.instagram_session_active)
-                            },
-                            color = colors.textPrimary,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = buildString {
-                                if (session.username.isNotBlank()) append("@${session.username}")
-                                if (savedAgeLabel.isNotBlank()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(stringResource(R.string.instagram_session_saved_fmt, savedAgeLabel))
-                                } else if (isEmpty()) {
-                                    append(stringResource(R.string.instagram_session_active))
+        if (validAccounts.isNotEmpty()) {
+            SettingsSectionHeader(text = stringResource(R.string.instagram_accounts_section))
+            GroupedCard(colors = colors) {
+                validAccounts.forEachIndexed { idx, acct ->
+                    val isActive = acct.dsUserId == session.dsUserId
+                    val savedAgeLabel = remember(acct.savedAtMs) {
+                        if (acct.savedAtMs > 0L) formatInstagramRelativeTime(acct.savedAtMs / 1000L) else ""
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("instagram_account_row_${acct.dsUserId}")
+                            .clickable {
+                                if (isActive) {
+                                    val ownTarget = acct.username.ifBlank { acct.dsUserId.ifBlank { "me" } }
+                                    onDismiss()
+                                    onOpenOwnProfile(ownTarget)
+                                } else {
+                                    onDismiss()
+                                    onSwitchAccount(acct.dsUserId)
                                 }
-                            },
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            }
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        InstagramAvatarWithRing(
+                            imageUrl = acct.profilePicUrl,
+                            fallbackText = acct.username.ifBlank { acct.dsUserId },
+                            size = 44.dp,
+                            hasActiveStory = false,
+                            hasUnseenStory = false,
+                            colors = colors,
+                            blurImages = shouldBlurAvatar
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = acct.fullName.ifBlank {
+                                    if (acct.username.isNotBlank()) "@${acct.username}" else stringResource(R.string.instagram_session_active)
+                                },
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    if (acct.username.isNotBlank()) append("@${acct.username}")
+                                    if (isNotEmpty()) append(" • ")
+                                    append(
+                                        if (isActive) {
+                                            if (savedAgeLabel.isNotBlank()) {
+                                                "${stringResource(R.string.instagram_account_active_label)} • $savedAgeLabel"
+                                            } else {
+                                                stringResource(R.string.instagram_account_active_label)
+                                            }
+                                        } else {
+                                            stringResource(R.string.instagram_account_switch_hint)
+                                        }
+                                    )
+                                },
+                                color = if (isActive) accent else colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isActive) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.CHECK_CIRCLE),
+                                contentDescription = stringResource(R.string.instagram_account_active_label),
+                                tint = accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { accountPendingRemoval = acct },
+                            modifier = Modifier.testTag("instagram_account_remove_${acct.dsUserId}")
+                        ) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.CLOSE),
+                                contentDescription = stringResource(R.string.instagram_remove_account_cd),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (idx < validAccounts.lastIndex) {
+                        SettingsDivider(colors = colors)
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
         }
 
         SettingsSectionHeader(text = stringResource(R.string.instagram_account_section))
         GroupedCard(colors = colors) {
+            SettingsBottomSheetOptionRow(
+                title = if (validAccounts.isEmpty()) {
+                    stringResource(R.string.instagram_sign_in_web)
+                } else {
+                    stringResource(R.string.instagram_add_account)
+                },
+                subtitle = if (validAccounts.isEmpty()) {
+                    stringResource(R.string.instagram_sign_in_subtitle)
+                } else {
+                    stringResource(R.string.instagram_add_account_subtitle)
+                },
+                iconRole = AppIconRole.ADD_CIRCLE,
+                onClick = {
+                    onDismiss()
+                    onAddAccount()
+                },
+                colors = colors,
+                modifier = Modifier.testTag("instagram_add_account_button")
+            )
             if (session.isLoggedIn) {
+                SettingsDivider(colors = colors)
                 val ownTarget = session.username.ifBlank { session.dsUserId.ifBlank { "me" } }
                 SettingsBottomSheetOptionRow(
                     title = stringResource(R.string.instagram_view_my_profile),
@@ -1461,18 +1513,16 @@ internal fun InstagramAccountSheet(
                     colors = colors
                 )
                 SettingsDivider(colors = colors)
-            }
-            SettingsBottomSheetOptionRow(
-                title = if (session.isLoggedIn) stringResource(R.string.instagram_refresh_session) else stringResource(R.string.instagram_sign_in_web),
-                subtitle = stringResource(R.string.instagram_sign_in_subtitle),
-                iconRole = AppIconRole.LANGUAGE_WEB,
-                onClick = {
-                    onDismiss()
-                    onSignInWeb()
-                },
-                colors = colors
-            )
-            if (session.isLoggedIn) {
+                SettingsBottomSheetOptionRow(
+                    title = stringResource(R.string.instagram_refresh_session),
+                    subtitle = stringResource(R.string.instagram_sign_in_subtitle),
+                    iconRole = AppIconRole.LANGUAGE_WEB,
+                    onClick = {
+                        onDismiss()
+                        onRefreshSession()
+                    },
+                    colors = colors
+                )
                 SettingsDivider(colors = colors)
                 SettingsBottomSheetOptionRow(
                     title = stringResource(R.string.instagram_sign_out),
@@ -1482,120 +1532,6 @@ internal fun InstagramAccountSheet(
                     onClick = { showSignOutConfirm = true },
                     colors = colors
                 )
-            }
-        }
-
-        if (isSupabaseAuthenticated) {
-            Spacer(modifier = Modifier.height(12.dp))
-            SettingsSectionHeader(text = stringResource(R.string.instagram_cloud_sync_section))
-            val lastSyncAge = remember(cloudSyncStatus.lastSyncedAtMs) {
-                if (cloudSyncStatus.lastSyncedAtMs > 0L) {
-                    formatInstagramRelativeTime(cloudSyncStatus.lastSyncedAtMs / 1000L)
-                } else {
-                    ""
-                }
-            }
-            val autoSyncTitle = when {
-                cloudSyncStatus.isSyncing -> stringResource(R.string.instagram_cloud_auto_sync_syncing)
-                !cloudSyncStatus.errorMessage.isNullOrBlank() -> stringResource(R.string.instagram_cloud_auto_sync_failed)
-                session.isLoggedIn -> stringResource(R.string.instagram_cloud_auto_sync_title)
-                else -> stringResource(R.string.instagram_cloud_auto_sync_ready)
-            }
-            val autoSyncSubtitle = when {
-                cloudSyncStatus.isSyncing -> stringResource(R.string.instagram_cloud_auto_sync_subtitle)
-                !cloudSyncStatus.errorMessage.isNullOrBlank() -> cloudSyncStatus.errorMessage.orEmpty()
-                session.isLoggedIn && lastSyncAge.isNotBlank() ->
-                    stringResource(R.string.instagram_cloud_auto_sync_synced_fmt, lastSyncAge)
-                session.isLoggedIn -> stringResource(R.string.instagram_cloud_auto_sync_subtitle)
-                else -> stringResource(R.string.instagram_cloud_auto_sync_ready_subtitle)
-            }
-            GroupedCard(colors = colors) {
-                SettingsBottomSheetOptionRow(
-                    title = autoSyncTitle,
-                    subtitle = autoSyncSubtitle,
-                    showSubtitle = !cloudSyncStatus.errorMessage.isNullOrBlank() ||
-                        (session.isLoggedIn && lastSyncAge.isNotBlank()),
-                    iconRole = AppIconRole.CLOUD_SYNC,
-                    danger = !cloudSyncStatus.errorMessage.isNullOrBlank() && !cloudSyncStatus.isSyncing,
-                    onClick = {
-                        if (session.isLoggedIn && !cloudSyncStatus.isSyncing) {
-                            onRetryAutoBackup?.invoke()
-                        }
-                    },
-                    colors = colors
-                )
-                if (onAutoRestoreFromCloud != null || onRestoreFromCloud != null) {
-                    SettingsDivider(colors = colors)
-                    SettingsBottomSheetOptionRow(
-                        title = stringResource(R.string.instagram_cloud_restore_title),
-                        subtitle = if (localHasCloudBackup) {
-                            stringResource(R.string.instagram_cloud_restore_available)
-                        } else {
-                            stringResource(R.string.instagram_cloud_restore_check)
-                        },
-                        iconRole = AppIconRole.DOWNLOAD,
-                        onClick = {
-                            if (cloudBusy) return@SettingsBottomSheetOptionRow
-                            scope.launch {
-                                cloudBusy = true
-                                cloudStatus = null
-                                cloudStatusIsError = false
-                                val autoRes = onAutoRestoreFromCloud?.invoke()
-                                if (autoRes != null && autoRes.isSuccess) {
-                                    val restored = autoRes.getOrThrow()
-                                    localHasCloudBackup = true
-                                    cloudStatus = "Instagram session restored from Supabase."
-                                    cloudStatusIsError = false
-                                    onCloudSessionRestored?.invoke(restored)
-                                    onDismiss()
-                                } else {
-                                    val msg = autoRes?.exceptionOrNull()?.message.orEmpty()
-                                    if (msg.contains("No Instagram cloud session", ignoreCase = true) ||
-                                        msg.contains("Sign in to Supabase", ignoreCase = true) ||
-                                        msg.contains("expired", ignoreCase = true)
-                                    ) {
-                                        cloudStatus = msg.ifBlank { "No cloud session found." }
-                                        cloudStatusIsError = true
-                                    } else if (onRestoreFromCloud != null) {
-                                        // Fallback prompt only for legacy manually passphrase-encrypted backups
-                                        cloudPassphrase = ""
-                                        cloudDialogMode = CloudSessionDialogMode.RESTORE_LEGACY_PASSPHRASE
-                                    } else {
-                                        cloudStatus = msg.ifBlank { "Could not restore session." }
-                                        cloudStatusIsError = true
-                                    }
-                                }
-                                cloudBusy = false
-                            }
-                        },
-                        colors = colors
-                    )
-                }
-                if (localHasCloudBackup && onRemoveFromCloud != null) {
-                    SettingsDivider(colors = colors)
-                    SettingsBottomSheetOptionRow(
-                        title = stringResource(R.string.instagram_cloud_remove_title),
-                        subtitle = stringResource(R.string.instagram_cloud_remove_subtitle),
-                        iconRole = AppIconRole.DELETE,
-                        danger = true,
-                        onClick = { showRemoveCloudConfirm = true },
-                        colors = colors
-                    )
-                }
-            }
-            AnimatedContent(
-                targetState = !cloudStatus.isNullOrBlank(),
-                transitionSpec = AppMotion.horizontalBoolStateTransitionSpec(),
-                label = "ig_cloud_status"
-            ) { hasStatus ->
-                if (hasStatus) {
-                    Text(
-                        text = cloudStatus.orEmpty(),
-                        color = if (cloudStatusIsError) colors.danger else colors.textSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp)
-                    )
-                }
             }
         }
 
@@ -1610,179 +1546,41 @@ internal fun InstagramAccountSheet(
         Spacer(modifier = Modifier.height(8.dp))
     }
 
-    if (cloudDialogMode == CloudSessionDialogMode.RESTORE_LEGACY_PASSPHRASE) {
+    val targetRemove = accountPendingRemoval
+    if (targetRemove != null) {
+        val displayHandle = targetRemove.username.ifBlank { targetRemove.fullName }.ifBlank { targetRemove.dsUserId }
         AlertDialog(
-            onDismissRequest = { if (!cloudBusy) cloudDialogMode = null },
+            onDismissRequest = { accountPendingRemoval = null },
             containerColor = colors.sheetBackground,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
             title = {
                 Text(
-                    text = stringResource(R.string.instagram_cloud_restore_title),
+                    text = stringResource(R.string.instagram_remove_account_confirm_title, displayHandle),
                     fontWeight = FontWeight.Bold
                 )
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.instagram_cloud_passphrase_restore_hint),
-                        fontSize = 13.sp,
-                        color = colors.textSecondary
-                    )
-                    OutlinedTextField(
-                        value = cloudPassphrase,
-                        onValueChange = {
-                            cloudPassphrase = it
-                            if (cloudStatusIsError) {
-                                cloudStatus = null
-                                cloudStatusIsError = false
-                            }
-                        },
-                        singleLine = true,
-                        enabled = !cloudBusy,
-                        visualTransformation = if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        trailingIcon = {
-                            IconButton(onClick = { passphraseVisible = !passphraseVisible }) {
-                                Icon(
-                                    imageVector = appIcon(
-                                        if (passphraseVisible) AppIconRole.VISIBILITY_OFF else AppIconRole.VISIBILITY
-                                    ),
-                                    contentDescription = stringResource(
-                                        if (passphraseVisible) R.string.instagram_hide_passphrase else R.string.instagram_show_passphrase
-                                    ),
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        },
-                        placeholder = {
-                            Text(stringResource(R.string.instagram_cloud_passphrase_placeholder), color = colors.textSecondary)
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary,
-                            focusedBorderColor = colors.textPrimary,
-                            unfocusedBorderColor = colors.divider,
-                            focusedContainerColor = colors.buttonContainer,
-                            unfocusedContainerColor = colors.buttonContainer
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("instagram_cloud_passphrase_input")
-                    )
-                    if (cloudStatusIsError && !cloudStatus.isNullOrBlank()) {
-                        Text(
-                            text = cloudStatus.orEmpty(),
-                            color = colors.danger,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            },
+            text = { Text(stringResource(R.string.instagram_remove_account_confirm_body)) },
             dismissButton = {
-                TextButton(
-                    onClick = { cloudDialogMode = null },
-                    enabled = !cloudBusy
-                ) {
+                TextButton(onClick = { accountPendingRemoval = null }) {
                     Text(stringResource(R.string.instagram_cancel), color = colors.textSecondary)
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (cloudBusy) return@Button
-                        scope.launch {
-                            cloudBusy = true
-                            cloudStatus = null
-                            cloudStatusIsError = false
-                            val res = onRestoreFromCloud?.invoke(cloudPassphrase)
-                                ?: Result.failure(IllegalStateException("Cloud sync unavailable."))
-                            res.onSuccess { restored ->
-                                localHasCloudBackup = true
-                                cloudStatus = "Instagram session restored from Supabase."
-                                cloudStatusIsError = false
-                                cloudDialogMode = null
-                                onCloudSessionRestored?.invoke(restored)
-                                onDismiss()
-                            }.onFailure { err ->
-                                cloudStatus = err.message ?: "Could not restore session."
-                                cloudStatusIsError = true
-                            }
-                            cloudBusy = false
+                        accountPendingRemoval = null
+                        if (validAccounts.size <= 1 && targetRemove.dsUserId == session.dsUserId) {
+                            onDismiss()
                         }
+                        onRemoveAccount(targetRemove.dsUserId)
                     },
-                    enabled = !cloudBusy && cloudPassphrase.isNotEmpty(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primaryButtonBg,
-                        contentColor = colors.primaryButtonText
-                    ),
-                    modifier = Modifier.testTag("instagram_cloud_passphrase_confirm")
-                ) {
-                    if (cloudBusy) {
-                        CircularProgressIndicator(
-                            color = colors.primaryButtonText,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.instagram_decrypt_restore),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        )
-    }
-
-    if (showRemoveCloudConfirm) {
-        AlertDialog(
-            onDismissRequest = { if (!cloudBusy) showRemoveCloudConfirm = false },
-            containerColor = colors.sheetBackground,
-            titleContentColor = colors.textPrimary,
-            textContentColor = colors.textSecondary,
-            title = { Text(stringResource(R.string.instagram_cloud_remove_confirm_title), fontWeight = FontWeight.Bold) },
-            text = { Text(stringResource(R.string.instagram_cloud_remove_confirm_body)) },
-            dismissButton = {
-                TextButton(
-                    onClick = { showRemoveCloudConfirm = false },
-                    enabled = !cloudBusy
-                ) {
-                    Text(stringResource(R.string.instagram_cancel), color = colors.textSecondary)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            cloudBusy = true
-                            val res = onRemoveFromCloud?.invoke()
-                                ?: Result.failure(IllegalStateException("Cloud sync unavailable."))
-                            res.onSuccess {
-                                localHasCloudBackup = false
-                                cloudStatus = "Cloud session backup removed."
-                                cloudStatusIsError = false
-                            }.onFailure { err ->
-                                cloudStatus = err.message ?: "Could not remove cloud backup."
-                                cloudStatusIsError = true
-                            }
-                            cloudBusy = false
-                            showRemoveCloudConfirm = false
-                        }
-                    },
-                    enabled = !cloudBusy,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.danger,
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("instagram_cloud_remove_confirm_button")
+                    modifier = Modifier.testTag("instagram_account_remove_confirm_button")
                 ) {
                     Text(stringResource(R.string.instagram_common_remove), fontWeight = FontWeight.Bold)
                 }
