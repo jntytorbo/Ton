@@ -194,8 +194,25 @@ fun CataloguesManagementSection(
     val customXhamsterCatalogues by viewModel.customXhamsterCatalogues.collectAsStateWithLifecycle()
     val deletedCatalogIds by viewModel.deletedCatalogIds.collectAsStateWithLifecycle()
 
+    val activePornhubCount = remember(customPornhubCatalogues, deletedCatalogIds) {
+        val deletedSet = deletedCatalogIds.toHashSet()
+        customPornhubCatalogues.count { it.id !in deletedSet }
+    }
+    val activeXhamsterCount = remember(customXhamsterCatalogues, deletedCatalogIds) {
+        val deletedSet = deletedCatalogIds.toHashSet()
+        customXhamsterCatalogues.count { it.id !in deletedSet }
+    }
+
     // 1. Gather all available catalogues (excluding permanently deleted catalogues)
-    val availableCatalogs = remember(allActors, allStudios, customPornhubCatalogues, customXhamsterCatalogues, deletedCatalogIds) {
+    val availableCatalogs = remember(
+        allActors,
+        allStudios,
+        customPornhubCatalogues,
+        customXhamsterCatalogues,
+        deletedCatalogIds,
+        currentSettings.groupPornhubCatalogs,
+        currentSettings.groupXhamsterCatalogs
+    ) {
         val deletedSet = deletedCatalogIds.toHashSet()
         val list = ArrayList<ManageableCatalogItem>(
             3 + customPornhubCatalogues.size + customXhamsterCatalogues.size + allActors.size + allStudios.size
@@ -235,30 +252,58 @@ fun CataloguesManagementSection(
             )
         }
 
-        for (phCat in customPornhubCatalogues) {
-            if (phCat.id in deletedSet) continue
+        val activePhList = customPornhubCatalogues.filter { it.id !in deletedSet }
+        if (currentSettings.groupPornhubCatalogs && activePhList.isNotEmpty()) {
+            val countLabel = if (activePhList.size == 1) "1 actor" else "${activePhList.size} actors"
             list.add(
                 ManageableCatalogItem(
-                    id = phCat.id,
-                    title = "${phCat.modelName} • Latest",
-                    subtitle = "PornHub  |  ${phCat.badgeType.ifBlank { "Pornstar" }}",
-                    badge = "PornHub",
-                    defaultName = phCat.modelName
+                    id = com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_PORNHUB,
+                    title = "Pornhub - $countLabel",
+                    subtitle = "PornHub  |  Grouped ($countLabel)",
+                    badge = "Group",
+                    defaultName = "Pornhub",
+                    isDeletable = false
                 )
             )
+        } else {
+            for (phCat in activePhList) {
+                list.add(
+                    ManageableCatalogItem(
+                        id = phCat.id,
+                        title = "${phCat.modelName} • Latest",
+                        subtitle = "PornHub  |  ${phCat.badgeType.ifBlank { "Pornstar" }}",
+                        badge = "PornHub",
+                        defaultName = phCat.modelName
+                    )
+                )
+            }
         }
 
-        for (xhCat in customXhamsterCatalogues) {
-            if (xhCat.id in deletedSet) continue
+        val activeXhList = customXhamsterCatalogues.filter { it.id !in deletedSet }
+        if (currentSettings.groupXhamsterCatalogs && activeXhList.isNotEmpty()) {
+            val countLabel = if (activeXhList.size == 1) "1 actor" else "${activeXhList.size} actors"
             list.add(
                 ManageableCatalogItem(
-                    id = xhCat.id,
-                    title = "${xhCat.modelName} • Latest",
-                    subtitle = "xHamster  |  ${xhCat.badgeType.ifBlank { "Pornstar" }}",
-                    badge = "xHamster",
-                    defaultName = xhCat.modelName
+                    id = com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_XHAMSTER,
+                    title = "XHamster - $countLabel",
+                    subtitle = "xHamster  |  Grouped ($countLabel)",
+                    badge = "Group",
+                    defaultName = "XHamster",
+                    isDeletable = false
                 )
             )
+        } else {
+            for (xhCat in activeXhList) {
+                list.add(
+                    ManageableCatalogItem(
+                        id = xhCat.id,
+                        title = "${xhCat.modelName} • Latest",
+                        subtitle = "xHamster  |  ${xhCat.badgeType.ifBlank { "Pornstar" }}",
+                        badge = "xHamster",
+                        defaultName = xhCat.modelName
+                    )
+                )
+            }
         }
 
         for (actor in allActors) {
@@ -807,11 +852,11 @@ fun CataloguesManagementSection(
                 }
             )
     ) {
-        // Allow the reorderable catalogues card height to extend generously when it is the sole focus
+        // Keep the reorderable card compact in ORDER_ONLY so the Group Providers section stays visible below it
         val maxCardHeight = if (mode == CataloguesManagementMode.ORDER_ONLY) {
-            (maxHeight - contentTopPadding - contentBottomPadding - 76.dp).coerceAtLeast(260.dp)
+            (maxHeight - contentTopPadding - contentBottomPadding - 256.dp).coerceIn(200.dp, 460.dp)
         } else {
-            (maxHeight - contentTopPadding).coerceAtLeast(240.dp) * 0.62f
+            (maxHeight - contentTopPadding).coerceAtLeast(240.dp) * 0.54f
         }
         val logoCardMaxHeight = if (mode == CataloguesManagementMode.LOGOS_ONLY) {
             (maxHeight - contentTopPadding - contentBottomPadding - 140.dp).coerceAtLeast(260.dp)
@@ -828,29 +873,20 @@ fun CataloguesManagementSection(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (mode == CataloguesManagementMode.ORDER_ONLY) {
-                        Modifier
-                    } else {
-                        Modifier.verticalScroll(pageScrollState, enabled = draggedItemKey == null)
-                    }
-                )
+                .verticalScroll(pageScrollState, enabled = draggedItemKey == null)
                 .padding(top = contentTopPadding, bottom = contentBottomPadding)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (mode == CataloguesManagementMode.ORDER_ONLY) Modifier.weight(1f) else Modifier)
                     .widthIn(max = 600.dp)
                     .padding(horizontal = SettingsTokens.PageGutter),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
             if (mode == CataloguesManagementMode.ORDER_ONLY || mode == CataloguesManagementMode.ALL) {
             // 1. Always-Ready Search Bar + Reorderable Catalogues Card
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (mode == CataloguesManagementMode.ORDER_ONLY) Modifier.weight(1f) else Modifier),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 com.example.ui.components.SettingsCapsuleTextField(
@@ -954,7 +990,7 @@ fun CataloguesManagementSection(
 
                                     val startPoint: androidx.compose.ui.geometry.Offset
                                     if (isTouchOnDragHandle) {
-                                        val handleSlop = viewConfiguration.touchSlop * 0.40f
+                                        val handleSlop = viewConfiguration.touchSlop * 0.65f
                                         var resolvedStart: androidx.compose.ui.geometry.Offset? = null
                                         var aborted = false
                                         while (!aborted && resolvedStart == null) {
@@ -966,7 +1002,7 @@ fun CataloguesManagementSection(
                                                 val delta = change.position - down.position
                                                 val dist = kotlin.math.hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
                                                 if (dist >= handleSlop) {
-                                                    if (abs(delta.y) >= abs(delta.x) * 0.5f) {
+                                                    if (abs(delta.y) >= abs(delta.x) * 1.1f) {
                                                         change.consume()
                                                         resolvedStart = change.position
                                                     } else {
@@ -1156,6 +1192,155 @@ fun CataloguesManagementSection(
                     }
                 }
             }
+            }
+
+            if (mode == CataloguesManagementMode.ORDER_ONLY || mode == CataloguesManagementMode.ALL) {
+                fun setProviderGrouping(provider: com.example.ui.util.ProviderCatalogType, enabled: Boolean) {
+                    viewModel.updateSettings { current ->
+                        val nextOrder = current.catalogOrder.toMutableList()
+                        if (enabled && nextOrder.isNotEmpty() && !nextOrder.contains(provider.groupCatalogId)) {
+                            val firstMemberIdx = nextOrder.indexOfFirst { provider.matchesCatalogId(it) }
+                            if (firstMemberIdx >= 0) {
+                                nextOrder.add(firstMemberIdx, provider.groupCatalogId)
+                            }
+                        }
+                        when (provider) {
+                            com.example.ui.util.ProviderCatalogType.PORNHUB -> current.copy(
+                                groupPornhubCatalogs = enabled,
+                                catalogOrder = nextOrder
+                            )
+                            com.example.ui.util.ProviderCatalogType.XHAMSTER -> current.copy(
+                                groupXhamsterCatalogs = enabled,
+                                catalogOrder = nextOrder
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SettingsSectionHeader(text = androidx.compose.ui.res.stringResource(R.string.catalog_group_section_title))
+
+                    GroupedCard {
+                        val phSubtitle = when {
+                            activePornhubCount == 0 -> androidx.compose.ui.res.stringResource(
+                                R.string.catalog_group_subtitle_empty,
+                                "Pornhub"
+                            )
+                            currentSettingsUpdated.groupPornhubCatalogs -> androidx.compose.ui.res.stringResource(
+                                R.string.catalog_group_subtitle_grouped,
+                                activePornhubCount
+                            )
+                            else -> androidx.compose.ui.res.stringResource(
+                                R.string.catalog_group_subtitle_separate,
+                                activePornhubCount
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .clickable {
+                                    setProviderGrouping(
+                                        com.example.ui.util.ProviderCatalogType.PORNHUB,
+                                        !currentSettingsUpdated.groupPornhubCatalogs
+                                    )
+                                }
+                                .padding(horizontal = 18.dp, vertical = 10.dp)
+                                .testTag("group_pornhub_catalogs_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 14.dp)
+                            ) {
+                                Text(
+                                    text = androidx.compose.ui.res.stringResource(R.string.catalog_group_pornhub_title),
+                                    color = palette.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = phSubtitle,
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            AppSwitch(
+                                checked = currentSettingsUpdated.groupPornhubCatalogs,
+                                onCheckedChange = { enabled ->
+                                    setProviderGrouping(com.example.ui.util.ProviderCatalogType.PORNHUB, enabled)
+                                },
+                                modifier = Modifier.testTag("group_pornhub_catalogs_switch")
+                            )
+                        }
+
+                        com.example.ui.components.SettingsDivider(colors = settingsColors)
+
+                        val xhSubtitle = when {
+                            activeXhamsterCount == 0 -> androidx.compose.ui.res.stringResource(
+                                R.string.catalog_group_subtitle_empty,
+                                "XHamster"
+                            )
+                            currentSettingsUpdated.groupXhamsterCatalogs -> androidx.compose.ui.res.stringResource(
+                                R.string.catalog_group_subtitle_grouped,
+                                activeXhamsterCount
+                            )
+                            else -> androidx.compose.ui.res.stringResource(
+                                R.string.catalog_group_subtitle_separate,
+                                activeXhamsterCount
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .clickable {
+                                    setProviderGrouping(
+                                        com.example.ui.util.ProviderCatalogType.XHAMSTER,
+                                        !currentSettingsUpdated.groupXhamsterCatalogs
+                                    )
+                                }
+                                .padding(horizontal = 18.dp, vertical = 10.dp)
+                                .testTag("group_xhamster_catalogs_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 14.dp)
+                            ) {
+                                Text(
+                                    text = androidx.compose.ui.res.stringResource(R.string.catalog_group_xhamster_title),
+                                    color = palette.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = xhSubtitle,
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            AppSwitch(
+                                checked = currentSettingsUpdated.groupXhamsterCatalogs,
+                                onCheckedChange = { enabled ->
+                                    setProviderGrouping(com.example.ui.util.ProviderCatalogType.XHAMSTER, enabled)
+                                },
+                                modifier = Modifier.testTag("group_xhamster_catalogs_switch")
+                            )
+                        }
+                    }
+                }
             }
 
             if (mode == CataloguesManagementMode.ALL) {
@@ -1828,7 +2013,7 @@ private fun CatalogManageRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1943,19 +2128,19 @@ private fun CatalogManageRow(
                             ) {
                                 onOpenRename()
                             }
-                            .padding(start = 2.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                            .padding(start = 2.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
                             .testTag("catalog_rename_trigger_${item.id}")
                     ) {
                         Text(
                             text = displayTitle,
                             color = if (isVisible) palette.textPrimary else palette.textPrimary.copy(alpha = 0.72f),
-                            fontSize = 15.5.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
 
                         Text(
                             text = displaySubtitle,
@@ -3727,8 +3912,7 @@ private fun AddCatalogueBottomSheet(
                         trailingIcon = if (phSearchQuery.isNotEmpty()) {
                             {
                                 IconButton(
-                                    onClick = { viewModel.resetPornhubPerformerSearch() },
-                                    modifier = Modifier.size(36.dp)
+                                    onClick = { viewModel.resetPornhubPerformerSearch() }
                                 ) {
                                     Icon(
                                         imageVector = appIcon(AppIconRole.CANCEL_CLOSE),
@@ -3903,9 +4087,9 @@ private fun AddCatalogueBottomSheet(
                         leadingAction = {
                             Box(
                                 modifier = Modifier
-                                    .size(SettingsTokens.TopBarButtonSize)
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(settingsColors.buttonContainer)
                                     .clickable {
                                         expandedSource = AddCatalogueSource.NONE
                                         viewModel.resetXhamsterPerformerSearch()
@@ -3913,12 +4097,20 @@ private fun AddCatalogueBottomSheet(
                                     .testTag("add_xhamster_catalogue_back_button"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.BACK),
-                                    contentDescription = "Back",
-                                    tint = settingsColors.textPrimary,
-                                    modifier = Modifier.size(SettingsTokens.TopBarButtonIconSize)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(SettingsTokens.TopBarButtonSize)
+                                        .clip(CircleShape)
+                                        .background(settingsColors.buttonContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.BACK),
+                                        contentDescription = "Back",
+                                        tint = settingsColors.textPrimary,
+                                        modifier = Modifier.size(SettingsTokens.TopBarButtonIconSize)
+                                    )
+                                }
                             }
                         },
                         onClose = onDismiss,
@@ -3946,8 +4138,7 @@ private fun AddCatalogueBottomSheet(
                         trailingIcon = if (xhSearchQuery.isNotEmpty()) {
                             {
                                 IconButton(
-                                    onClick = { viewModel.resetXhamsterPerformerSearch() },
-                                    modifier = Modifier.size(36.dp)
+                                    onClick = { viewModel.resetXhamsterPerformerSearch() }
                                 ) {
                                     Icon(
                                         imageVector = appIcon(AppIconRole.CANCEL_CLOSE),

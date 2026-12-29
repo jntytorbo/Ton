@@ -37,7 +37,7 @@ val LocalAccentColor = compositionLocalOf {
     FloridColorEngine.fromSeed(Color(0xFFF33333), isDark = true).primary.base
 }
 val LocalBetaTestPrivacy = compositionLocalOf { false }
-val LocalShowHeaderIconCircles = compositionLocalOf { false }
+val LocalShowHeaderIconCircles = compositionLocalOf { true }
 
 fun Modifier.privacyImageBlur(enabled: Boolean, radius: Dp = 80.dp): Modifier {
     return if (enabled) {
@@ -63,13 +63,14 @@ fun parseHexColor(hex: String, fallback: Color = Color(0xFFF33333)): Color {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun GoonyTheme(
     paletteName: String = "Dark",
     accentColorHex: String = MaterialYouColorPresets.DEFAULT_ID,
     betaTestPrivacy: Boolean = false,
     iconStyle: String = "OUTLINE",
-    showHeaderIconCircles: Boolean = false,
+    showHeaderIconCircles: Boolean = true,
     tintStrengthOverride: SurfaceTintStrength? = null,
     animateThemeChanges: Boolean = true,
     content: @Composable () -> Unit
@@ -325,7 +326,8 @@ fun GoonyTheme(
         LocalBetaTestPrivacy provides betaTestPrivacy,
         LocalShowHeaderIconCircles provides showHeaderIconCircles,
         com.example.ui.components.LocalAccentCardStatusBadges provides accentCardStatusBadges,
-        com.example.ui.theme.icons.LocalAppIconStyle provides resolvedIconStyle
+        com.example.ui.theme.icons.LocalAppIconStyle provides resolvedIconStyle,
+        androidx.compose.foundation.LocalOverscrollConfiguration provides null
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -342,7 +344,7 @@ fun GVJVaultTheme(
     accentColorHex: String = MaterialYouColorPresets.DEFAULT_ID,
     betaTestPrivacy: Boolean = false,
     iconStyle: String = "OUTLINE",
-    showHeaderIconCircles: Boolean = false,
+    showHeaderIconCircles: Boolean = true,
     content: @Composable () -> Unit
 ) = GoonyTheme(
     paletteName = paletteName,

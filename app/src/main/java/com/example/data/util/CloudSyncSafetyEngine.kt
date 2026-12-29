@@ -204,13 +204,28 @@ object CloudSyncSafetyEngine {
             val clean = sc.id.trim()
             clean !in sampleSceneIds || clean in editedSampleSceneIds
         }
+        val editedSampleSceneKeys = editedSampleSceneIds.mapTo(HashSet()) {
+            WatchProgressPolicy.normalizeSceneKey(it)
+        }
+        val sampleSceneKeys = sampleSceneIds.mapTo(HashSet()) {
+            WatchProgressPolicy.normalizeSceneKey(it)
+        }
+        val keptWatchProgress = if (data.watchProgress.isEmpty()) {
+            emptyMap()
+        } else {
+            data.watchProgress.filterKeys { rawKey ->
+                val clean = WatchProgressPolicy.normalizeSceneKey(rawKey)
+                clean.isNotEmpty() && (clean !in sampleSceneKeys || clean in editedSampleSceneKeys)
+            }
+        }
         return data.copy(
             links = keptLinks,
             actors = keptActors,
             studios = keptStudios,
             bookmarkedIds = keptBookmarks,
             savedCatalogScenes = keptSavedScenes,
-            historyScenes = keptHistory
+            historyScenes = keptHistory,
+            watchProgress = keptWatchProgress
         )
     }
 
@@ -680,8 +695,16 @@ object CloudSyncSafetyEngine {
         fun creatorKey(c: OnlyhavenCreator): String =
             "${c.service.trim().lowercase()}_${c.id.trim().lowercase()}"
 
-        fun mergeCreatorEntry(existing: OnlyhavenCreator, incoming: OnlyhavenCreator): OnlyhavenCreator =
-            existing.copy(
+        fun isDefaultCreatorFraming(c: OnlyhavenCreator): Boolean =
+            abs(sanitizeFloat(c.avatarPosX, 50f, 0f, 100f) - 50f) <= 0.1f &&
+                abs(sanitizeFloat(c.avatarPosY, 50f, 0f, 100f) - 50f) <= 0.1f &&
+                abs(sanitizeFloat(c.avatarZoom, 1.0f, 1.0f, 3.0f) - 1.0f) <= 0.01f
+
+        fun mergeCreatorEntry(existing: OnlyhavenCreator, incoming: OnlyhavenCreator): OnlyhavenCreator {
+            val existingDefault = isDefaultCreatorFraming(existing)
+            val incomingDefault = isDefaultCreatorFraming(incoming)
+            val useIncomingFraming = existingDefault && !incomingDefault
+            return existing.copy(
                 displayName = existing.displayName.ifBlank { incoming.displayName },
                 profileUrl = existing.profileUrl.ifBlank { incoming.profileUrl },
                 avatarUrl = existing.avatarUrl.ifBlank { incoming.avatarUrl },
@@ -692,8 +715,12 @@ object CloudSyncSafetyEngine {
                 savedAt = minOf(
                     existing.savedAt.takeIf { it > 0L } ?: incoming.savedAt,
                     incoming.savedAt.takeIf { it > 0L } ?: existing.savedAt
-                )
+                ),
+                avatarPosX = sanitizeFloat(if (useIncomingFraming) incoming.avatarPosX else existing.avatarPosX, 50f, 0f, 100f),
+                avatarPosY = sanitizeFloat(if (useIncomingFraming) incoming.avatarPosY else existing.avatarPosY, 50f, 0f, 100f),
+                avatarZoom = sanitizeFloat(if (useIncomingFraming) incoming.avatarZoom else existing.avatarZoom, 1.0f, 1.0f, 3.0f)
             )
+        }
 
         for (c in local.savedOnlyhavenCreators) {
             val targetMap = if (com.example.network.PawchiveScraper.isPawchiveCreator(c)) pawchiveCreatorsByKey else creatorsByKey
@@ -836,6 +863,51 @@ object CloudSyncSafetyEngine {
             }
             .take(maxHistoryCount)
 
+        // 7a. Merge per-scene watch progress (resume/stop timestamps) using newest updatedAtMs and tombstones
+        fun isSuppressedProgress(entry: WatchProgressEntry, lowerKey: String, isFromLocal: Boolean): Boolean {
+            if (!WatchProgressPolicy.shouldRecord(entry.positionMs, entry.durationMs)) return true
+            val deletedAt = cappedHistoryDeletedIds[lowerKey] ?: 0L
+            return if (entry.updatedAtMs > 0L) {
+                entry.updatedAtMs <= mergedHistoryClearedAtMs || entry.updatedAtMs <= deletedAt
+            } else {
+                deletedAt > 0L || (!isFromLocal && local.historyClearedAtMs > 0L) || (isFromLocal && remote.historyClearedAtMs > 0L)
+            }
+        }
+
+        val mergedWatchProgressMap = LinkedHashMap<String, WatchProgressEntry>()
+        for ((rawKey, entry) in effectiveLocal.watchProgress) {
+            val key = WatchProgressPolicy.normalizeSceneKey(rawKey)
+            if (key.isEmpty() || isSuppressedProgress(entry, key, isFromLocal = true)) continue
+            val normalizedEntry = entry.copy(positionMs = entry.positionMs.coerceIn(0L, entry.durationMs))
+            val existing = mergedWatchProgressMap[key]
+            if (existing == null ||
+                normalizedEntry.updatedAtMs > existing.updatedAtMs ||
+                (normalizedEntry.updatedAtMs == existing.updatedAtMs && normalizedEntry.positionMs > existing.positionMs)
+            ) {
+                mergedWatchProgressMap[key] = normalizedEntry
+            }
+        }
+        for ((rawKey, entry) in effectiveRemote.watchProgress) {
+            val key = WatchProgressPolicy.normalizeSceneKey(rawKey)
+            if (key.isEmpty() || isSuppressedProgress(entry, key, isFromLocal = false)) continue
+            val normalizedEntry = entry.copy(positionMs = entry.positionMs.coerceIn(0L, entry.durationMs))
+            val existing = mergedWatchProgressMap[key]
+            if (existing == null ||
+                normalizedEntry.updatedAtMs > existing.updatedAtMs ||
+                (normalizedEntry.updatedAtMs == existing.updatedAtMs && normalizedEntry.positionMs > existing.positionMs)
+            ) {
+                mergedWatchProgressMap[key] = normalizedEntry
+            }
+        }
+        val cappedWatchProgress = if (mergedWatchProgressMap.size > WatchProgressPolicy.MAX_ENTRIES) {
+            mergedWatchProgressMap.entries
+                .sortedByDescending { it.value.updatedAtMs }
+                .take(WatchProgressPolicy.MAX_ENTRIES)
+                .associateTo(LinkedHashMap()) { it.key to it.value }
+        } else {
+            mergedWatchProgressMap
+        }
+
         // 7b. Merge Saved Kanime Titles (union preserving richer fields; Kanime History is strictly device-local)
         val kanimeByKey = LinkedHashMap<String, KanimeSavedItem>()
         fun kanimeKey(k: KanimeSavedItem): String =
@@ -893,7 +965,8 @@ object CloudSyncSafetyEngine {
                 settings = mergedSettings,
                 uiPrefs = mergedUiPrefs,
                 historyClearedAtMs = mergedHistoryClearedAtMs,
-                historyDeletedIds = cappedHistoryDeletedIds
+                historyDeletedIds = cappedHistoryDeletedIds,
+                watchProgress = cappedWatchProgress
             ),
             addedFromRemoteCount = addedFromRemote,
             preservedLocalCount = preservedLocal
@@ -1297,6 +1370,7 @@ object CloudSyncSafetyEngine {
             cardStatusBadgesUseAccent = if (primary.cardStatusBadgesUseAccent != def.cardStatusBadgesUseAccent) primary.cardStatusBadgesUseAccent else secondary.cardStatusBadgesUseAccent,
             sceneDetailsStageCards = if (primary.sceneDetailsStageCards != def.sceneDetailsStageCards) primary.sceneDetailsStageCards else secondary.sceneDetailsStageCards,
             sceneDetailsDominantSource = pickStr(primary.sceneDetailsDominantSource, secondary.sceneDetailsDominantSource, def.sceneDetailsDominantSource),
+            sceneDetailsDominantPlayButton = if (primary.sceneDetailsDominantPlayButton != def.sceneDetailsDominantPlayButton) primary.sceneDetailsDominantPlayButton else secondary.sceneDetailsDominantPlayButton,
             sceneDetailsKeepCardPlaying = if (primary.sceneDetailsKeepCardPlaying != def.sceneDetailsKeepCardPlaying) primary.sceneDetailsKeepCardPlaying else secondary.sceneDetailsKeepCardPlaying,
             sceneDetailsHidePlayButton = if (primary.sceneDetailsHidePlayButton != def.sceneDetailsHidePlayButton) primary.sceneDetailsHidePlayButton else secondary.sceneDetailsHidePlayButton,
             sceneDetailsTrailerCapture = if (primary.sceneDetailsTrailerCapture != def.sceneDetailsTrailerCapture) primary.sceneDetailsTrailerCapture else secondary.sceneDetailsTrailerCapture,

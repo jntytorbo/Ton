@@ -9,18 +9,22 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -36,9 +40,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.network.OnlyhavenCreator
 import com.example.network.OnlyhavenMediaItem
 import com.example.ui.MainViewModel
+import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.LocalShowHeaderIconCircles
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import kotlinx.coroutines.launch
@@ -87,6 +94,7 @@ private fun collectGraphemeBoundaries(text: String): List<Int> {
  * - Image caption preserves its exact layer-free shadowed style with grapheme-safe 2-line truncation
  *   and displays the post date formatted as "Nov 24, 2026" underneath (even when caption is absent).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnlyhavenPreviewOverlay(
     parentPost: OnlyhavenMediaItem?,
@@ -113,8 +121,18 @@ fun OnlyhavenPreviewOverlay(
         return
     }
 
-    // 1. Reactive StateFlow subscription guarantees 100% immediate UI updates on save/unsave
+    // 1. Reactive StateFlow subscriptions guarantee immediate UI updates on save/unsave & avatar edit
     val savedPostKeys by viewModel.savedPostKeys.collectAsStateWithLifecycle()
+    val savedCreators by viewModel.savedOnlyhavenCreators.collectAsStateWithLifecycle()
+    val showHeaderCircles = LocalShowHeaderIconCircles.current
+    val settingsColors = rememberSettingsColors()
+    val accent = LocalAccentColor.current
+    val effectiveCreator = remember(savedCreators, creator) {
+        val key = "${creator.service.trim().lowercase(Locale.US)}_${creator.id.trim().lowercase(Locale.US)}"
+        savedCreators.firstOrNull {
+            "${it.service.trim().lowercase(Locale.US)}_${it.id.trim().lowercase(Locale.US)}" == key
+        } ?: creator
+    }
 
     var retainedPost by remember { mutableStateOf(parentPost) }
     val parentIdentityKey = remember(parentPost?.id, parentPost?.postId, parentPost?.sha256) {
@@ -181,9 +199,16 @@ fun OnlyhavenPreviewOverlay(
             var resetZoomTrigger by remember(postStateKey) { mutableIntStateOf(0) }
             var showControlsOverlay by remember(postStateKey) { mutableStateOf(true) }
             var isCaptionExpanded by remember(postStateKey, pagerState.currentPage) { mutableStateOf(false) }
+            var showMoreSheet by remember(postStateKey) { mutableStateOf(false) }
+            var adjustPhotoTargetUrl by remember(postStateKey) { mutableStateOf<String?>(null) }
+            var pendingUserMediaEdit by remember(postStateKey) { mutableStateOf<PendingUserProfileMediaEdit?>(null) }
 
             val currentAttachment = postAttachments.getOrNull(pagerState.currentPage) ?: post
             val isCurrentPageVideo = currentAttachment.kind.equals("video", ignoreCase = true)
+            val currentImageUrl = remember(currentAttachment.originalUrl, currentAttachment.thumbnailUrl) {
+                com.example.network.OnlyhavenScraper.normalizeMediaUrl(currentAttachment.originalUrl)
+                    .ifBlank { com.example.network.OnlyhavenScraper.normalizeMediaUrl(currentAttachment.thumbnailUrl) }
+            }
 
             // Two-stage SafeOverlayBackHandler: Reset zoom to 1x first, or dismiss if already 1x
             SafeOverlayBackHandler(enabled = true) {
@@ -237,26 +262,26 @@ fun OnlyhavenPreviewOverlay(
                                 onTap = {
                                     showControlsOverlay = !showControlsOverlay
                                 },
-                                onNavigateNext = {
-                                    if (pagerState.currentPage < postAttachments.size - 1) {
+                                onNavigateNext = if (page < postAttachments.lastIndex) {
+                                    {
                                         coroutineScope.launch {
                                             pagerState.animateScrollToPage(
-                                                page = pagerState.currentPage + 1,
+                                                page = (pagerState.currentPage + 1).coerceAtMost(postAttachments.lastIndex),
                                                 animationSpec = AppMotion.DefaultFloatSpec
                                             )
                                         }
                                     }
-                                },
-                                onNavigatePrevious = {
-                                    if (pagerState.currentPage > 0) {
+                                } else null,
+                                onNavigatePrevious = if (page > 0) {
+                                    {
                                         coroutineScope.launch {
                                             pagerState.animateScrollToPage(
-                                                page = pagerState.currentPage - 1,
+                                                page = (pagerState.currentPage - 1).coerceAtLeast(0),
                                                 animationSpec = AppMotion.DefaultFloatSpec
                                             )
                                         }
                                     }
-                                },
+                                } else null,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -287,79 +312,86 @@ fun OnlyhavenPreviewOverlay(
                             .statusBarsPadding()
                             .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
+                        val headerFgColor = if (showHeaderCircles) settingsColors.textPrimary else Color.White
+                        val pillBgColor by animateColorAsState(
+                            targetValue = if (showHeaderCircles) settingsColors.buttonContainer else Color.Transparent,
+                            animationSpec = AppMotion.DefaultColorSpec,
+                            label = "onlyhaven_preview_pill_bg"
+                        )
+
                         // Back Button + optional Creator Chip
                         Row(
                             modifier = Modifier.align(Alignment.CenterStart),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            IconButton(
+                            HeaderActionIconButton(
                                 onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("preview_back_button")
-                            ) {
+                                colors = settingsColors,
+                                modifier = Modifier.testTag("preview_back_button")
+                            ) { iconSize, _ ->
                                 Icon(
                                     imageVector = appIcon(AppIconRole.BACK),
                                     contentDescription = "Back",
-                                    tint = Color.White
+                                    tint = headerFgColor,
+                                    modifier = Modifier.size(iconSize)
                                 )
                             }
 
-                            val creatorChipLabel = remember(creator.name, creator.displayName) {
-                                if (creator.name.isNotBlank()) "@${creator.name}" else creator.displayName
+                            val creatorChipLabel = remember(effectiveCreator.name, effectiveCreator.displayName) {
+                                effectiveCreator.displayName.ifBlank { effectiveCreator.name }.let { name ->
+                                    if (name.isNotBlank()) "@$name" else ""
+                                }
                             }
-                            if (onCreatorClick != null && (creator.id.isNotBlank() || creator.name.isNotBlank()) && creatorChipLabel.isNotBlank()) {
+                            if (onCreatorClick != null && (effectiveCreator.id.isNotBlank() || effectiveCreator.name.isNotBlank()) && creatorChipLabel.isNotBlank()) {
                                 Box(
                                     modifier = Modifier
                                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clickable {
-                                            onCreatorClick(creator)
+                                        .clickable(role = Role.Button) {
+                                            onCreatorClick(effectiveCreator)
                                         }
                                         .testTag("preview_creator_chip"),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
-                                    Surface(
-                                        color = Color.Black.copy(alpha = 0.48f),
-                                        shape = RoundedCornerShape(20.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                                    Row(
+                                        modifier = Modifier
+                                            .height(SettingsTokens.TopBarButtonSize)
+                                            .clip(CircleShape)
+                                            .background(pillBgColor)
+                                            .padding(horizontal = if (showHeaderCircles) 14.dp else 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = creatorChipLabel,
-                                                color = Color.White,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 170.dp)
-                                            )
-                                            Icon(
-                                                imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
-                                                contentDescription = "Open Creator Details",
-                                                tint = Color.White.copy(alpha = 0.8f),
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
+                                        Text(
+                                            text = creatorChipLabel,
+                                            color = headerFgColor,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 150.dp)
+                                        )
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
+                                            contentDescription = "Open Creator Details",
+                                            tint = headerFgColor.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(13.dp)
+                                        )
                                     }
                                 }
                             }
                         }
 
-                        // Right Action Section: Heart Save Button + Carousel Page Counter
+                        // Right Action Section: Carousel Page Counter + Heart Save Button + 3-dot Menu
                         val lowerSavedPostKeys = remember(savedPostKeys) {
                             savedPostKeys.map { it.lowercase(Locale.US) }.toSet()
                         }
-                        val isSaved = remember(lowerSavedPostKeys, post, currentAttachment, creator.service) {
+                        val isSaved = remember(lowerSavedPostKeys, post, currentAttachment, effectiveCreator.service) {
                             val pid = post.postId.ifEmpty { post.id }.trim().lowercase(Locale.US)
                             val curPid = currentAttachment.postId.ifEmpty { currentAttachment.id }.trim().lowercase(Locale.US)
                             val postIdRaw = post.id.trim().lowercase(Locale.US)
                             val curIdRaw = currentAttachment.id.trim().lowercase(Locale.US)
-                            val service = creator.service.trim().lowercase(Locale.US)
+                            val service = effectiveCreator.service.trim().lowercase(Locale.US)
                             val candidates = buildSet {
                                 if (service.isNotEmpty()) {
                                     if (pid.isNotEmpty()) add("${service}_$pid")
@@ -382,33 +414,52 @@ fun OnlyhavenPreviewOverlay(
                         Row(
                             modifier = Modifier.align(Alignment.CenterEnd),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            if (postAttachments.size > 1) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(SettingsTokens.TopBarButtonSize)
+                                        .clip(CircleShape)
+                                        .background(pillBgColor)
+                                        .padding(horizontal = if (showHeaderCircles) 12.dp else 8.dp)
+                                        .semantics {
+                                            contentDescription = "Item ${pagerState.currentPage + 1} of ${postAttachments.size}"
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${pagerState.currentPage + 1} / ${postAttachments.size}",
+                                        color = headerFgColor,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
                             OnlyhavenPreviewHeartButton(
                                 isSaved = isSaved,
+                                showHeaderCircles = showHeaderCircles,
+                                colors = settingsColors,
                                 onToggleSave = {
                                     viewModel.toggleSaveOnlyhavenPost(
                                         mediaItem = post.copy(postAttachments = postAttachments),
-                                        creator = creator
+                                        creator = effectiveCreator
                                     )
                                 }
                             )
 
-                            if (postAttachments.size > 1) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
-                                    modifier = Modifier.semantics {
-                                        contentDescription = "Item ${pagerState.currentPage + 1} of ${postAttachments.size}"
-                                    }
-                                ) {
-                                    Text(
-                                        text = "${pagerState.currentPage + 1} / ${postAttachments.size}",
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            if (!isCurrentPageVideo && currentImageUrl.isNotBlank()) {
+                                HeaderActionIconButton(
+                                    onClick = { showMoreSheet = true },
+                                    colors = settingsColors,
+                                    modifier = Modifier.testTag("preview_more_button")
+                                ) { iconSize, _ ->
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.MORE_VERT),
+                                        contentDescription = "Image Options",
+                                        tint = headerFgColor,
+                                        modifier = Modifier.size(iconSize)
                                     )
                                 }
                             }
@@ -622,6 +673,106 @@ fun OnlyhavenPreviewOverlay(
                         }
                     }
                 }
+                if (showMoreSheet && !isCurrentPageVideo && currentImageUrl.isNotBlank()) {
+                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val displayName = effectiveCreator.displayName.ifBlank { effectiveCreator.name }.ifBlank { "Creator" }
+                    SettingsModalBottomSheet(
+                        title = stringResource(R.string.preview_actions_title),
+                        onDismissRequest = { showMoreSheet = false },
+                        sheetState = sheetState,
+                        colors = settingsColors,
+                        modifier = Modifier.testTag("preview_actions_sheet")
+                    ) {
+                        val animatedDismiss = LocalBottomSheetDismiss.current ?: { showMoreSheet = false }
+                        GroupedCard(
+                            colors = settingsColors,
+                            contentPadding = PaddingValues(vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 60.dp)
+                                    .clickable(role = Role.Button) {
+                                        val targetUrl = currentImageUrl
+                                        animatedDismiss()
+                                        adjustPhotoTargetUrl = targetUrl
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .testTag("preview_use_as_profile_photo_option"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.ACTOR),
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.preview_use_as_profile_photo),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = settingsColors.textPrimary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.preview_use_as_profile_photo_subtitle, displayName),
+                                        fontSize = 12.5.sp,
+                                        color = settingsColors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
+                                    contentDescription = null,
+                                    tint = settingsColors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
+                            PreviewUserProfileOptionRows(
+                                viewModel = viewModel,
+                                imageUrl = currentImageUrl,
+                                colors = settingsColors,
+                                onDismissSheet = { animatedDismiss() },
+                                onLaunchEditor = { edit -> pendingUserMediaEdit = edit },
+                                showLeadingDivider = true,
+                                testTagPrefix = "onlyhaven_preview"
+                            )
+                        }
+                    }
+                }
+
+                adjustPhotoTargetUrl?.let { targetUrl ->
+                    CreatorPhotoAdjustSheet(
+                        creator = effectiveCreator,
+                        imageUrl = targetUrl,
+                        onSave = { updated ->
+                            viewModel.updateOnlyhavenCreator(updated, saveIfNotSaved = true)
+                        },
+                        onDismiss = { adjustPhotoTargetUrl = null }
+                    )
+                }
+
+                pendingUserMediaEdit?.let { edit ->
+                    UserProfileMediaAdjustSheet(
+                        viewModel = viewModel,
+                        edit = edit,
+                        onDismiss = { pendingUserMediaEdit = null }
+                    )
+                }
             }
         }
     }
@@ -630,6 +781,8 @@ fun OnlyhavenPreviewOverlay(
 @Composable
 private fun OnlyhavenPreviewHeartButton(
     isSaved: Boolean,
+    showHeaderCircles: Boolean,
+    colors: SettingsColors,
     onToggleSave: () -> Unit
 ) {
     var isPopAnimating by remember { mutableStateOf(false) }
@@ -640,29 +793,33 @@ private fun OnlyhavenPreviewHeartButton(
         finishedListener = { isPopAnimating = false }
     )
     val animatedHeartColor by animateColorAsState(
-        targetValue = if (isSaved) Color(0xFFFF3B5C) else Color.White,
+        targetValue = when {
+            isSaved -> Color(0xFFFF3B5C)
+            showHeaderCircles -> colors.textPrimary
+            else -> Color.White
+        },
         animationSpec = AppMotion.DefaultColorSpec,
         label = "preview_heart_color"
     )
 
-    IconButton(
+    HeaderActionIconButton(
         onClick = {
             isPopAnimating = true
             onToggleSave()
         },
+        colors = colors,
         modifier = Modifier
-            .size(48.dp)
             .graphicsLayer {
                 scaleX = heartScaleState.value
                 scaleY = heartScaleState.value
             }
             .testTag("preview_save_button")
-    ) {
+    ) { iconSize, _ ->
         Icon(
             imageVector = appIcon(AppIconRole.HEART, isActive = isSaved),
             contentDescription = if (isSaved) "Unsave Post" else "Save Post",
             tint = animatedHeartColor,
-            modifier = Modifier.size(26.dp)
+            modifier = Modifier.size(iconSize)
         )
     }
 }

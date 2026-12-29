@@ -903,6 +903,11 @@ fun MainAppShell(viewModel: MainViewModel) {
                                                     catalogType = screen.type,
                                                     onBack = { viewModel.navigateBack() }
                                                 )
+                                                is ScreenState.ProviderCatalogs -> ProviderCatalogsScreen(
+                                                    viewModel = viewModel,
+                                                    provider = screen.provider,
+                                                    onBack = { viewModel.navigateBack() }
+                                                )
                                                 is ScreenState.StashSceneDetails -> StashSceneDetailsScreen(
                                                     viewModel = viewModel,
                                                     scene = screen.scene,

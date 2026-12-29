@@ -453,8 +453,7 @@ fun Miniplayer(
                             onClick = {
                                 isMuted = !isMuted
                                 exoPlayer?.volume = if (isMuted) 0f else 1f
-                            },
-                            modifier = Modifier.size(32.dp)
+                            }
                         ) {
                             Icon(
                                 imageVector = appIcon(

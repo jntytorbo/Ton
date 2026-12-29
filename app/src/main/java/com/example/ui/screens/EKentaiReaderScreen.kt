@@ -10,6 +10,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +70,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -132,7 +135,7 @@ private enum class EKentaiReaderLayoutMode(val label: String) {
     PAGED_RTL("Paged RTL")
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun EKentaiReaderScreen(
     viewModel: MainViewModel,
@@ -180,11 +183,17 @@ fun EKentaiReaderScreen(
     var showWebLoginSheet by rememberSaveable(galleryKey) { mutableStateOf(false) }
     var showAccountSheet by rememberSaveable(galleryKey) { mutableStateOf(false) }
     var showFavoritePickerSheet by rememberSaveable(galleryKey) { mutableStateOf(false) }
+    var showMoreSheet by remember(galleryKey) { mutableStateOf(false) }
+    var pendingUserMediaEdit by remember(galleryKey) {
+        mutableStateOf<com.example.ui.components.PendingUserProfileMediaEdit?>(null)
+    }
     var hasAppliedInitialScroll by remember(galleryKey) { mutableStateOf(false) }
     var hasInitializedPageIndex by remember(galleryKey) { mutableStateOf(false) }
 
     SafeScreenBackHandler {
         when {
+            pendingUserMediaEdit != null -> pendingUserMediaEdit = null
+            showMoreSheet -> showMoreSheet = false
             showWebLoginSheet -> showWebLoginSheet = false
             showVerifySheet -> showVerifySheet = false
             showAccountSheet -> showAccountSheet = false
@@ -620,7 +629,12 @@ fun EKentaiReaderScreen(
             }
 
             layoutMode == EKentaiReaderLayoutMode.VERTICAL -> {
+                val density = LocalDensity.current
                 val currentContainerWidthPx by rememberUpdatedState(verticalContainerSize.width.toFloat())
+                val verticalExtraZoomPad = with(density) {
+                    val scale = verticalZoomScale.coerceAtLeast(1f)
+                    ((verticalContainerSize.height * (scale - 1f)) / (2f * scale)).coerceAtLeast(0f).toDp()
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -634,11 +648,37 @@ fun EKentaiReaderScreen(
                         }
                         .pointerInput(isVerticalZoomed) {
                             if (isVerticalZoomed) {
-                                detectHorizontalDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    val maxOffsetX = (currentContainerWidthPx * (1.75f - 1f) / 2f).coerceAtLeast(0f)
-                                    verticalHorizontalOffsetPx = (verticalHorizontalOffsetPx + dragAmount)
-                                        .coerceIn(-maxOffsetX, maxOffsetX)
+                                val touchSlopPx = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var isHorizontalPan = false
+                                    var isVerticalScroll = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        val dx = change.position.x - change.previousPosition.x
+                                        val dy = change.position.y - change.previousPosition.y
+                                        totalDx += dx
+                                        totalDy += dy
+                                        if (!isHorizontalPan && !isVerticalScroll) {
+                                            val absX = kotlin.math.abs(totalDx)
+                                            val absY = kotlin.math.abs(totalDy)
+                                            if (absX > touchSlopPx && absX > absY * 1.15f) {
+                                                isHorizontalPan = true
+                                            } else if (absY > touchSlopPx && absY > absX) {
+                                                isVerticalScroll = true
+                                            }
+                                        }
+                                        if (isHorizontalPan) {
+                                            change.consume()
+                                            val maxOffsetX = (currentContainerWidthPx * (1.75f - 1f) / 2f).coerceAtLeast(0f)
+                                            verticalHorizontalOffsetPx = (verticalHorizontalOffsetPx + dx)
+                                                .coerceIn(-maxOffsetX, maxOffsetX)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -648,7 +688,10 @@ fun EKentaiReaderScreen(
                             translationX = verticalHorizontalOffsetPx
                         }
                         .testTag("ekentai_reader_vertical_list"),
-                    contentPadding = PaddingValues(top = 0.dp, bottom = 96.dp + navBottom)
+                    contentPadding = PaddingValues(
+                        top = verticalExtraZoomPad,
+                        bottom = 96.dp + navBottom + verticalExtraZoomPad
+                    )
                 ) {
                     itemsIndexed(
                         items = pageSources,
@@ -687,11 +730,8 @@ fun EKentaiReaderScreen(
             }
 
             else -> {
-                val layoutDir = if (layoutMode == EKentaiReaderLayoutMode.PAGED_RTL) {
-                    LayoutDirection.Rtl
-                } else {
-                    LayoutDirection.Ltr
-                }
+                val isRtlReader = layoutMode == EKentaiReaderLayoutMode.PAGED_RTL
+                val layoutDir = if (isRtlReader) LayoutDirection.Rtl else LayoutDirection.Ltr
                 CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
                     HorizontalPager(
                         state = pagerState,
@@ -706,6 +746,9 @@ fun EKentaiReaderScreen(
                         val isResolving = loadingPages[pageIdx] == true
                         val err = pageErrors[pageIdx]
 
+                        val goNext = if (pageIdx < totalCount - 1) ({ jumpToPage(pageIdx + 1) }) else null
+                        val goPrev = if (pageIdx > 0) ({ jumpToPage(pageIdx - 1) }) else null
+
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             EKentaiPagedPageItem(
                                 pageIndex = pageIdx,
@@ -716,12 +759,8 @@ fun EKentaiReaderScreen(
                                 accent = accent,
                                 onZoomChanged = { zoomed -> zoomedPages[pageIdx] = zoomed },
                                 onTap = { showChrome = !showChrome },
-                                onNavigateNext = {
-                                    if (pageIdx < totalCount - 1) jumpToPage(pageIdx + 1)
-                                },
-                                onNavigatePrevious = {
-                                    if (pageIdx > 0) jumpToPage(pageIdx - 1)
-                                },
+                                onNavigateNext = if (isRtlReader) goPrev else goNext,
+                                onNavigatePrevious = if (isRtlReader) goNext else goPrev,
                                 onRequestResolve = { nlToken, force ->
                                     requestResolvePage(pageIdx, nlToken = nlToken, forceRefresh = force)
                                 },
@@ -937,6 +976,25 @@ fun EKentaiReaderScreen(
                         modifier = Modifier.size(21.dp)
                     )
                 }
+
+                // 3-dot Image Options menu
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            showMoreSheet = true
+                        }
+                        .testTag("ekentai_reader_more_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = appIcon(AppIconRole.MORE_VERT),
+                        contentDescription = "Image Options",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
             }
         }
 
@@ -1045,6 +1103,41 @@ fun EKentaiReaderScreen(
                 }
             }
         }
+    }
+
+    if (showMoreSheet) {
+        val currentImageUrl = resolvedImages[currentPageIndex]?.imageUrl?.takeIf { it.isNotBlank() }
+            ?: gallery.coverUrl
+        com.example.ui.components.SettingsModalBottomSheet(
+            title = androidx.compose.ui.res.stringResource(com.example.R.string.preview_actions_title),
+            onDismissRequest = { showMoreSheet = false },
+            colors = settingsColors,
+            modifier = Modifier.testTag("ekentai_reader_actions_sheet")
+        ) {
+            val animatedDismiss = com.example.ui.components.LocalBottomSheetDismiss.current ?: { showMoreSheet = false }
+            com.example.ui.components.GroupedCard(
+                colors = settingsColors,
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                com.example.ui.components.PreviewUserProfileOptionRows(
+                    viewModel = viewModel,
+                    imageUrl = currentImageUrl,
+                    colors = settingsColors,
+                    onDismissSheet = { animatedDismiss() },
+                    onLaunchEditor = { edit -> pendingUserMediaEdit = edit },
+                    showLeadingDivider = false,
+                    testTagPrefix = "ekentai_reader"
+                )
+            }
+        }
+    }
+
+    pendingUserMediaEdit?.let { edit ->
+        com.example.ui.components.UserProfileMediaAdjustSheet(
+            viewModel = viewModel,
+            edit = edit,
+            onDismiss = { pendingUserMediaEdit = null }
+        )
     }
 
     if (showAccountSheet) {
@@ -1389,8 +1482,8 @@ private fun EKentaiPagedPageItem(
     accent: Color,
     onZoomChanged: (Boolean) -> Unit,
     onTap: () -> Unit,
-    onNavigateNext: () -> Unit,
-    onNavigatePrevious: () -> Unit,
+    onNavigateNext: (() -> Unit)?,
+    onNavigatePrevious: (() -> Unit)?,
     onRequestResolve: (nlToken: String?, forceRefresh: Boolean) -> Unit,
     onImageLoadFailed: (EKentaiResolvedImage?) -> Boolean,
     onVerifyClick: () -> Unit

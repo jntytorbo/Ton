@@ -345,9 +345,8 @@ private fun UnifiedAnimatedBottomSheetOverlay(
                             } finally {
                                 latestOnDismiss()
                             }
-                            kotlinx.coroutines.delay(80L)
+                            kotlinx.coroutines.delay(450L)
                             isDismissing = false
-                            transitionProgress.animateTo(1f, animationSpec = AppMotion.DefaultFloatSpec)
                         }
                     }
                 } else {
@@ -381,7 +380,7 @@ private fun UnifiedAnimatedBottomSheetOverlay(
             ): Offset {
                 if (isDismissing || !latestDismissEnabled) return Offset.Zero
                 if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                    dragOffsetPx = (dragOffsetPx + available.y * 0.82f).coerceAtLeast(0f)
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
@@ -389,8 +388,14 @@ private fun UnifiedAnimatedBottomSheetOverlay(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (dragOffsetPx > 0f) {
-                    settleAfterDrag(available.y)
-                    return available
+                    if (available.y >= 0f) {
+                        settleAfterDrag(available.y)
+                        return available
+                    } else {
+                        // Upward fling while partially dragged: reset sheet offset and let inner list scroll
+                        settleAfterDrag(0f)
+                        return Velocity.Zero
+                    }
                 }
                 return Velocity.Zero
             }

@@ -412,6 +412,7 @@ fun HomeSearchOverlay(
                         state = searchVerticalListState,
                         modifier = Modifier
                             .fillMaxSize()
+                            .elasticOverscroll(searchVerticalListState)
                             .testTag("home_search_results_container"),
                         contentPadding = PaddingValues(top = 8.dp, bottom = navBottomInset),
                         verticalArrangement = Arrangement.spacedBy(16.dp)

@@ -609,6 +609,7 @@ fun HistoryScreen(
                             state = modeListState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .elasticOverscroll(modeListState)
                                 .testTag("history_scenes_list"),
                             contentPadding = PaddingValues(top = 6.dp, bottom = navBarBottomInset + 24.dp)
                         ) {

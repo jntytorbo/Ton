@@ -245,6 +245,7 @@ internal fun ActorsManagementPageContent(
                     ),
                     modifier = Modifier
                         .fillMaxSize()
+                        .elasticOverscroll(renderedListState)
                         .testTag("actors_management_list")
                 ) {
                     item(

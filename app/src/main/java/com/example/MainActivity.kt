@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -129,6 +130,7 @@ class MainActivity : ComponentActivity() {
                         Lifecycle.Event.ON_START -> {
                             AppMemoryGuard.onForegroundResumed()
                             viewModel.setAppInForeground(true)
+                            viewModel.checkAndApplyAutoLockOnForeground()
                         }
                         Lifecycle.Event.ON_STOP -> {
                             viewModel.setAppInForeground(false)
@@ -174,6 +176,16 @@ class MainActivity : ComponentActivity() {
             val isAppResourcesLoading = isAppResourcesLoadingState.value
             val isBackendWarmupReady by viewModel.isBackendWarmupReady.collectAsStateWithLifecycle()
             val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
+
+            // Block screenshots and Recents preview leakage whenever passcode protection is active or locked
+            val protectWindow = isAppLocked || (settings.isPasscodeEnabled && settings.passcodeHash.isNotBlank())
+            LaunchedEffect(protectWindow) {
+                if (protectWindow) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             // Keep system bar icon contrast and window background synced with runtime tinted theme modes
             val systemIsDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -365,7 +377,13 @@ class MainActivity : ComponentActivity() {
                                         AppRootState.LOCKED -> {
                                             AppLockScreen(
                                                 onUnlock = { pin ->
-                                                    viewModel.unlockApp(pin)
+                                                    viewModel.unlockAppDetailed(pin)
+                                                },
+                                                getRemainingLockoutSeconds = {
+                                                    com.example.util.PasscodeManager.getRemainingLockoutSeconds(this@MainActivity)
+                                                },
+                                                onRetryLoadSettings = {
+                                                    viewModel.retryLoadSecuritySettings()
                                                 }
                                             )
                                         }
@@ -395,14 +413,17 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        // Layer 1.5: In-window full-bleed Profile Picture Preview host (zero dialog-window flicker)
-                        ProfilePreviewOverlayHost(
-                            hostState = profilePreviewHostState,
-                            blurHazeState = previewBackdropHazeState
-                        )
+                        // Zero-Leak Security Guarantee: Never draw previews or bottom sheets above the lock screen
+                        if (!isAppLocked) {
+                            // Layer 1.5: In-window full-bleed Profile Picture Preview host (zero dialog-window flicker)
+                            ProfilePreviewOverlayHost(
+                                hostState = profilePreviewHostState,
+                                blurHazeState = previewBackdropHazeState
+                            )
 
-                        // Layer 2: Unified edge-to-edge Bottom Sheet overlay host
-                        UnifiedBottomSheetHost(hostState = bottomSheetHostState)
+                            // Layer 2: Unified edge-to-edge Bottom Sheet overlay host
+                            UnifiedBottomSheetHost(hostState = bottomSheetHostState)
+                        }
                     }
                 }
             }

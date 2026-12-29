@@ -83,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.appElasticOverscroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
@@ -975,7 +976,14 @@ private fun InstagramFeedTabContent(
                     bottom = if (isRadialNavEnabled) 84.dp else 28.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize().testTag("instagram_feed_list")
+                modifier = Modifier
+                    .fillMaxSize()
+                    .appElasticOverscroll(
+                        scrollableState = listState,
+                        allowStartStretch = false,
+                        allowEndStretch = true
+                    )
+                    .testTag("instagram_feed_list")
             ) {
                 // Stories tray cleanly rendered on HOME without a GroupedCard underneath
             val storiesSlotState = if (state.feedVariant != InstagramFeedVariant.HOME) {
@@ -1347,7 +1355,20 @@ private fun InstagramSavedTabContent(
                 ),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize().testTag("instagram_saved_list")
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (stateSlot == 3) {
+                            Modifier.appElasticOverscroll(
+                                scrollableState = gridState,
+                                allowStartStretch = false,
+                                allowEndStretch = true
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("instagram_saved_list")
             ) {
                 when (stateSlot) {
                     0 -> {

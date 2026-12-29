@@ -131,6 +131,7 @@ enum class AppIconRole {
     PAW,
     BOOK_OPEN,
     RADAR,
+    RADAR_WAVES,
     FOLDER,
     PAPERCLIP,
     INFO_CIRCLE,
@@ -677,6 +678,11 @@ object AppIcons {
                 AppIconStyle.OUTLINE -> Iconsax.Outline.Radar
                 AppIconStyle.BROKEN -> Iconsax.Broken.Radar
                 AppIconStyle.SOLID -> Iconsax.Bold.Radar
+            }
+            AppIconRole.RADAR_WAVES -> when (effectiveStyle) {
+                AppIconStyle.OUTLINE -> RadarWavesOutlineIcon
+                AppIconStyle.BROKEN -> RadarWavesBrokenIcon
+                AppIconStyle.SOLID -> RadarWavesSolidIcon
             }
             AppIconRole.FOLDER -> when (effectiveStyle) {
                 AppIconStyle.OUTLINE -> Iconsax.Outline.Folder
@@ -1433,6 +1439,184 @@ private val DownloadListSolidIcon: ImageVector by lazy {
             moveTo(14.1f, 15.6f)
             lineTo(16.8f, 18.3f)
             lineTo(19.5f, 15.6f)
+        }
+    }.build()
+}
+
+private val RadarWavesOutlineIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "RadarWavesOutline",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val stroke = SolidColor(Color(0xFF292D32))
+        // Center transmitter dot
+        path(
+            fill = stroke,
+            pathFillType = PathFillType.NonZero
+        ) {
+            moveTo(12f, 10.25f)
+            arcToRelative(1.75f, 1.75f, 0f, true, true, -0.001f, 3.5f)
+            arcToRelative(1.75f, 1.75f, 0f, true, true, 0.001f, -3.5f)
+            close()
+        }
+        // Inner left wave arc
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(8.11f, 15.89f)
+            arcToRelative(5.5f, 5.5f, 0f, false, true, 0f, -7.78f)
+        }
+        // Inner right wave arc
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(15.89f, 8.11f)
+            arcToRelative(5.5f, 5.5f, 0f, false, true, 0f, 7.78f)
+        }
+        // Outer left wave arc
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4.93f, 19.07f)
+            arcToRelative(10f, 10f, 0f, false, true, 0f, -14.14f)
+        }
+        // Outer right wave arc
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(19.07f, 4.93f)
+            arcToRelative(10f, 10f, 0f, false, true, 0f, 14.14f)
+        }
+    }.build()
+}
+
+private val RadarWavesBrokenIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "RadarWavesBroken",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val stroke = SolidColor(Color(0xFF292D32))
+        path(
+            fill = stroke,
+            pathFillType = PathFillType.NonZero
+        ) {
+            moveTo(12f, 10.25f)
+            arcToRelative(1.75f, 1.75f, 0f, true, true, -0.001f, 3.5f)
+            arcToRelative(1.75f, 1.75f, 0f, true, true, 0.001f, -3.5f)
+            close()
+        }
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(8.11f, 15.89f)
+            arcToRelative(5.5f, 5.5f, 0f, false, true, 0f, -7.78f)
+        }
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(15.89f, 8.11f)
+            arcToRelative(5.5f, 5.5f, 0f, false, true, 0f, 7.78f)
+        }
+        // Broken outer arcs
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4.93f, 19.07f)
+            arcToRelative(10f, 10f, 0f, false, true, -2.5f, -10.5f)
+            moveTo(4.93f, 4.93f)
+            arcToRelative(10f, 10f, 0f, false, false, -0.7f, 0.78f)
+        }
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(19.07f, 4.93f)
+            arcToRelative(10f, 10f, 0f, false, true, 2.5f, 10.5f)
+            moveTo(19.07f, 19.07f)
+            arcToRelative(10f, 10f, 0f, false, false, 0.7f, -0.78f)
+        }
+    }.build()
+}
+
+private val RadarWavesSolidIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "RadarWavesSolid",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val fill = SolidColor(Color(0xFF292D32))
+        path(fill = fill, pathFillType = PathFillType.NonZero) {
+            moveTo(12f, 9.75f)
+            arcToRelative(2.25f, 2.25f, 0f, true, true, -0.001f, 4.5f)
+            arcToRelative(2.25f, 2.25f, 0f, true, true, 0.001f, -4.5f)
+            close()
+        }
+        path(
+            stroke = fill,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(8.11f, 15.89f)
+            arcToRelative(5.5f, 5.5f, 0f, false, true, 0f, -7.78f)
+        }
+        path(
+            stroke = fill,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(15.89f, 8.11f)
+            arcToRelative(5.5f, 5.5f, 0f, false, true, 0f, 7.78f)
+        }
+        path(
+            stroke = fill,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4.93f, 19.07f)
+            arcToRelative(10f, 10f, 0f, false, true, 0f, -14.14f)
+        }
+        path(
+            stroke = fill,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(19.07f, 4.93f)
+            arcToRelative(10f, 10f, 0f, false, true, 0f, 14.14f)
         }
     }.build()
 }

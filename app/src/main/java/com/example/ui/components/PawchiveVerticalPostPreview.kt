@@ -40,12 +40,15 @@ import com.example.network.PawchiveScraper
 import com.example.ui.MainViewModel
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalBetaTestPrivacy
+import com.example.ui.theme.LocalShowHeaderIconCircles
 import com.example.ui.theme.appHeaderBackground
 import com.example.ui.theme.appScaffoldContainerColor
 import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -94,6 +97,13 @@ fun PawchiveVerticalPostPreview(
     onCreatorClick: ((OnlyhavenCreator) -> Unit)? = null
 ) {
     val savedPostKeys by viewModel.savedPawchivePostKeys.collectAsStateWithLifecycle()
+    val savedPawchiveCreators by viewModel.savedPawchiveCreators.collectAsStateWithLifecycle()
+    val effectiveCreator = remember(savedPawchiveCreators, creator) {
+        val key = "${creator.service.trim().lowercase(Locale.US)}_${creator.id.trim().lowercase(Locale.US)}"
+        savedPawchiveCreators.firstOrNull {
+            "${it.service.trim().lowercase(Locale.US)}_${it.id.trim().lowercase(Locale.US)}" == key
+        } ?: creator
+    }
     val settingsColors = rememberSettingsColors()
     val accent = LocalAccentColor.current
     val coroutineScope = rememberCoroutineScope()
@@ -299,7 +309,7 @@ fun PawchiveVerticalPostPreview(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
                         PawchivePreviewTopBar(
-                            creator = creator,
+                            creator = effectiveCreator,
                             attachmentCount = postAttachments.size,
                             isSaved = isSaved,
                             statusBarTopPadding = statusBarTopPadding,
@@ -480,10 +490,16 @@ fun PawchiveVerticalPostPreview(
                             ?: zoomAtt.originalUrl.ifBlank { zoomAtt.thumbnailUrl }
 
                         PawchiveFullscreenZoomInspector(
+                            viewModel = viewModel,
                             imageUrl = zoomModel,
                             thumbnailUrl = zoomAtt.thumbnailUrl,
+                            creator = effectiveCreator,
                             index = zoomIdx,
                             totalCount = postAttachments.size,
+                            colors = settingsColors,
+                            onSaveCreator = { updated ->
+                                viewModel.updateOnlyhavenCreator(updated, saveIfNotSaved = true)
+                            },
                             onDismiss = { fullscreenZoomAttachmentIndex = null }
                         )
                     }
@@ -506,7 +522,13 @@ private fun PawchivePreviewTopBar(
     onToggleSave: () -> Unit
 ) {
     val context = LocalContext.current
+    val showHeaderCircles = LocalShowHeaderIconCircles.current
     val totalHeight = statusBarTopPadding + SettingsTokens.TopBarHeight
+    val pillBg by animateColorAsState(
+        targetValue = if (showHeaderCircles) colors.buttonContainer else Color.Transparent,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "pawchive_topbar_pill_bg"
+    )
 
     Box(
         modifier = Modifier
@@ -538,25 +560,34 @@ private fun PawchivePreviewTopBar(
 
                 val displayCreatorName = creator.displayName.ifBlank { creator.name }
                 if (displayCreatorName.isNotBlank()) {
-                    Row(
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.cardContainer)
                             .then(
                                 if (onCreatorClick != null) {
-                                    Modifier.clickable(
-                                        role = Role.Button,
-                                        onClick = onCreatorClick
-                                    )
+                                    Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClick = onCreatorClick
+                                        )
                                 } else {
                                     Modifier
                                 }
                             )
-                            .padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp)
-                            .testTag("preview_creator_chip"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            .testTag("preview_creator_chip")
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .height(SettingsTokens.TopBarButtonSize)
+                                .clip(CircleShape)
+                                .background(pillBg)
+                                .padding(start = 6.dp, end = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
@@ -565,6 +596,9 @@ private fun PawchivePreviewTopBar(
                             contentAlignment = Alignment.Center
                         ) {
                             if (creator.avatarUrl.isNotBlank()) {
+                                val biasX = ((creator.avatarPosX.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f) - 50f) / 50f
+                                val biasY = ((creator.avatarPosY.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f) - 50f) / 50f
+                                val safeZoom = creator.avatarZoom.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
                                 val avatarRequest = remember(creator.avatarUrl, context) {
                                     ImageRequest.Builder(context)
                                         .data(creator.avatarUrl)
@@ -577,7 +611,10 @@ private fun PawchivePreviewTopBar(
                                     model = avatarRequest,
                                     contentDescription = displayCreatorName,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                                    alignment = androidx.compose.ui.BiasAlignment(biasX, biasY),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .applyActorZoomAndPan(safeZoom, biasX, biasY)
                                 )
                             } else {
                                 Icon(
@@ -609,20 +646,21 @@ private fun PawchivePreviewTopBar(
                                 modifier = Modifier.size(12.dp)
                             )
                         }
+                        }
                     }
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .height(30.dp)
+                        .height(SettingsTokens.TopBarButtonSize)
                         .clip(CircleShape)
-                        .background(colors.cardContainer)
-                        .padding(horizontal = 11.dp),
+                        .background(pillBg)
+                        .padding(horizontal = if (showHeaderCircles) 12.dp else 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -664,40 +702,25 @@ private fun PawchivePreviewHeartButton(
         label = "pawchive_preview_heart_tint"
     )
 
-    Box(
+    HeaderActionIconButton(
+        onClick = {
+            isPopAnimating = true
+            onToggleSave()
+        },
+        colors = colors,
         modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, radius = 18.dp),
-                role = Role.Button,
-                onClick = {
-                    isPopAnimating = true
-                    onToggleSave()
-                }
-            )
             .graphicsLayer {
                 scaleX = heartScaleState.value
                 scaleY = heartScaleState.value
             }
-            .testTag("preview_save_button"),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(SettingsTokens.TopBarButtonSize)
-                .clip(CircleShape)
-                .background(colors.buttonContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = appIcon(AppIconRole.HEART, isActive = isSaved),
-                contentDescription = if (isSaved) "Unsave Post" else "Save Post",
-                tint = heartTint,
-                modifier = Modifier.size(SettingsTokens.TopBarButtonIconSize)
-            )
-        }
+            .testTag("preview_save_button")
+    ) { iconSize, _ ->
+        Icon(
+            imageVector = appIcon(AppIconRole.HEART, isActive = isSaved),
+            contentDescription = if (isSaved) "Unsave Post" else "Save Post",
+            tint = heartTint,
+            modifier = Modifier.size(iconSize)
+        )
     }
 }
 
@@ -1243,16 +1266,33 @@ private fun PawchiveVerticalAttachmentCard(
  * Fullscreen pinch-to-zoom inspector opened when the user taps an image whose original high-res
  * file has already finished loading in the vertical feed.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PawchiveFullscreenZoomInspector(
+    viewModel: MainViewModel,
     imageUrl: String,
     thumbnailUrl: String,
+    creator: OnlyhavenCreator,
     index: Int,
     totalCount: Int,
+    colors: SettingsColors,
+    onSaveCreator: (OnlyhavenCreator) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val showHeaderCircles = LocalShowHeaderIconCircles.current
+    val accent = LocalAccentColor.current
     var isZoomed by remember { mutableStateOf(false) }
     var resetZoomTrigger by remember { mutableIntStateOf(0) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var showAdjustSheet by remember { mutableStateOf(false) }
+    var pendingUserMediaEdit by remember { mutableStateOf<PendingUserProfileMediaEdit?>(null) }
+
+    val fgColor = if (showHeaderCircles) colors.textPrimary else Color.White
+    val pillBg by animateColorAsState(
+        targetValue = if (showHeaderCircles) colors.buttonContainer else Color.Transparent,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "pawchive_zoom_pill_bg"
+    )
 
     SafeScreenBackHandler(enabled = true) {
         if (isZoomed) {
@@ -1284,51 +1324,157 @@ private fun PawchiveFullscreenZoomInspector(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
                 .align(Alignment.TopCenter),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(
-                        role = Role.Button,
-                        onClick = onDismiss
-                    )
-                    .testTag("pawchive_zoom_close_button"),
-                contentAlignment = Alignment.Center
+            HeaderActionIconButton(
+                onClick = onDismiss,
+                colors = colors,
+                modifier = Modifier.testTag("pawchive_zoom_close_button")
+            ) { iconSize, _ ->
+                Icon(
+                    imageVector = appIcon(AppIconRole.BACK),
+                    contentDescription = "Close Zoom",
+                    tint = fgColor,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(SettingsTokens.TopBarButtonSize)
+                        .height(SettingsTokens.TopBarButtonSize)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f)),
+                        .background(pillBg)
+                        .padding(horizontal = if (showHeaderCircles) 12.dp else 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = appIcon(AppIconRole.BACK),
-                        contentDescription = "Close Zoom",
-                        tint = Color.White,
-                        modifier = Modifier.size(SettingsTokens.TopBarButtonIconSize)
+                    Text(
+                        text = "${index + 1} / $totalCount",
+                        color = fgColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (imageUrl.isNotBlank()) {
+                    HeaderActionIconButton(
+                        onClick = { showMoreSheet = true },
+                        colors = colors,
+                        modifier = Modifier.testTag("pawchive_zoom_more_button")
+                    ) { iconSize, _ ->
+                        Icon(
+                            imageVector = appIcon(AppIconRole.MORE_VERT),
+                            contentDescription = "Image Options",
+                            tint = fgColor,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showMoreSheet) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val displayName = creator.displayName.ifBlank { creator.name }.ifBlank { "Creator" }
+            SettingsModalBottomSheet(
+                title = stringResource(R.string.preview_actions_title),
+                onDismissRequest = { showMoreSheet = false },
+                sheetState = sheetState,
+                colors = colors,
+                modifier = Modifier.testTag("pawchive_zoom_actions_sheet")
+            ) {
+                val animatedDismiss = LocalBottomSheetDismiss.current ?: { showMoreSheet = false }
+                GroupedCard(
+                    colors = colors,
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 60.dp)
+                            .clickable(role = Role.Button) {
+                                animatedDismiss()
+                                showAdjustSheet = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("pawchive_use_as_profile_photo_option"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.ACTOR),
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.preview_use_as_profile_photo),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.preview_use_as_profile_photo_subtitle, displayName),
+                                fontSize = 12.5.sp,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    PreviewUserProfileOptionRows(
+                        viewModel = viewModel,
+                        imageUrl = imageUrl,
+                        colors = colors,
+                        onDismissSheet = { animatedDismiss() },
+                        onLaunchEditor = { edit -> pendingUserMediaEdit = edit },
+                        showLeadingDivider = true,
+                        testTagPrefix = "pawchive_zoom"
                     )
                 }
             }
+        }
 
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "Original HD · ${index + 1} / $totalCount",
-                    color = Color.White,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+        if (showAdjustSheet) {
+            CreatorPhotoAdjustSheet(
+                creator = creator,
+                imageUrl = imageUrl,
+                onSave = onSaveCreator,
+                onDismiss = { showAdjustSheet = false }
+            )
+        }
+
+        pendingUserMediaEdit?.let { edit ->
+            UserProfileMediaAdjustSheet(
+                viewModel = viewModel,
+                edit = edit,
+                onDismiss = { pendingUserMediaEdit = null }
+            )
         }
     }
 }

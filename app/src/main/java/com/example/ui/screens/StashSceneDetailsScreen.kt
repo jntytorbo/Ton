@@ -208,9 +208,10 @@ fun StashSceneDetailsScreen(
     }
     val latestEffectiveScene by rememberUpdatedState(effectiveSceneForExtractors)
 
-    remember(context) {
-        com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
-        true
+    LaunchedEffect(context) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
+        }
     }
     val viperGirlsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.viperGirlsEnabled
         .collectAsStateWithLifecycle()
@@ -283,7 +284,11 @@ fun StashSceneDetailsScreen(
                 val snapshotBeforeFetch = latestCurrentScene
                 val needsWatchPageMeta = cachedHd.isNullOrBlank() ||
                     snapshotBeforeFetch.durationSeconds == null ||
-                    snapshotBeforeFetch.previewVideoUrl.isNullOrBlank()
+                    snapshotBeforeFetch.previewVideoUrl.isNullOrBlank() ||
+                    snapshotBeforeFetch.date.isNullOrBlank() ||
+                    (snapshotBeforeFetch.femalePerformers.isEmpty() && snapshotBeforeFetch.allPerformers.isEmpty()) ||
+                    snapshotBeforeFetch.studioUrl.isNullOrBlank() ||
+                    snapshotBeforeFetch.studioUrl?.contains("view_video.php", ignoreCase = true) == true
                 if (!phUrl.isNullOrBlank() && needsWatchPageMeta) {
                     val meta = runCatching {
                         com.example.network.VideoResolvers.extractPornhubMetadata(phUrl)
@@ -297,9 +302,69 @@ fun StashSceneDetailsScreen(
                         val resolvedFallback = currentSnap.coverUrl?.takeIf {
                             !hdCover.isNullOrBlank() && it.isNotBlank() && it != hdCover
                         } ?: currentSnap.fallbackCoverUrl
+                        val resolvedTitle = currentSnap.title.takeIf { it.isNotBlank() }
+                            ?: meta.title?.trim()?.takeIf { it.isNotBlank() }
+                            ?: currentSnap.title
+                        val resolvedDate = currentSnap.date?.takeIf {
+                            it.isNotBlank() && !it.matches(Regex("""^\d{1,2}:\d{2}(?::\d{2})?$"""))
+                        } ?: com.example.network.PornhubScraper.formatMillisToCardDate(meta.uploadDateMillis)
+                            .takeIf { it.isNotBlank() }
+                            ?: currentSnap.date
+                        val resolvedStudioUrl = currentSnap.studioUrl?.trim()?.takeIf {
+                            com.example.network.PornhubScraper.isAllowedProfileUrl(it)
+                        } ?: meta.uploaderUrl?.takeIf {
+                            com.example.network.PornhubScraper.isAllowedProfileUrl(it)
+                        } ?: currentSnap.studioUrl
+                        val resolvedPerformers = if (
+                            currentSnap.allPerformers.isEmpty() && currentSnap.femalePerformers.isEmpty()
+                        ) {
+                            meta.performerChips.map { chip ->
+                                com.example.network.StashPerformer(
+                                    id = chip.profileUrl?.takeIf { it.isNotBlank() }?.let {
+                                        com.example.network.PornhubScraper.buildActorProfilePerformerId(it)
+                                    } ?: "ph_performer_${chip.name.lowercase(Locale.US)}",
+                                    name = chip.name,
+                                    gender = "FEMALE",
+                                    imageUrl = chip.avatarUrl
+                                )
+                            }
+                        } else {
+                            emptyList()
+                        }
                         currentScene = currentSnap.copy(
+                            title = resolvedTitle,
+                            date = resolvedDate,
                             coverUrl = hdCover ?: currentSnap.coverUrl,
                             fallbackCoverUrl = resolvedFallback,
+                            durationSeconds = currentSnap.durationSeconds ?: resolvedDur,
+                            previewVideoUrl = currentSnap.previewVideoUrl?.takeIf { it.isNotBlank() } ?: resolvedPreview,
+                            studioUrl = resolvedStudioUrl,
+                            femalePerformers = currentSnap.femalePerformers.ifEmpty { resolvedPerformers },
+                            allPerformers = currentSnap.allPerformers.ifEmpty { resolvedPerformers }
+                        )
+                    }
+                }
+            } else if (isXhamsterScene) {
+                val xhUrl = baseScene.sceneUrls.firstOrNull {
+                    com.example.network.XhamsterScraper.isXhamsterUrl(it.url) &&
+                        !com.example.network.XhamsterCatalogScraper.isAllowedProfileUrl(it.url)
+                }?.url?.trim()
+                    ?: baseScene.id.takeIf { com.example.network.XhamsterScraper.isXhamsterUrl(it) }
+                val snapshotBeforeFetch = latestCurrentScene
+                val needsWatchPageMeta = snapshotBeforeFetch.coverUrl.isNullOrBlank() ||
+                    snapshotBeforeFetch.durationSeconds == null ||
+                    snapshotBeforeFetch.previewVideoUrl.isNullOrBlank()
+                if (!xhUrl.isNullOrBlank() && needsWatchPageMeta) {
+                    val meta = runCatching {
+                        com.example.network.XhamsterCatalogScraper.fetchVideoWatchMetadata(xhUrl)
+                    }.getOrNull()
+                    if (meta != null && isActive) {
+                        val currentSnap = latestCurrentScene
+                        val resolvedCover = meta.coverUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                        val resolvedDur = meta.durationSeconds?.takeIf { it > 0 }
+                        val resolvedPreview = meta.previewVideoUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                        currentScene = currentSnap.copy(
+                            coverUrl = currentSnap.coverUrl?.takeIf { it.isNotBlank() } ?: resolvedCover,
                             durationSeconds = currentSnap.durationSeconds ?: resolvedDur,
                             previewVideoUrl = currentSnap.previewVideoUrl?.takeIf { it.isNotBlank() } ?: resolvedPreview
                         )
@@ -761,7 +826,7 @@ fun StashSceneDetailsScreen(
                 currentScene.id.contains("sexmex", ignoreCase = true)
             )
     }
-    val isStashDbOrJavStashScene = !isCurrentSceneSexMex
+    val isStashDbOrJavStashScene = !isCurrentSceneSexMex && !isCatalogueNativeAvatarScene
 
     val allPerformers = remember(currentScene, currentSettings.blockMalePerformers) {
         val list = if (currentScene.allPerformers.isNotEmpty()) {
@@ -786,6 +851,8 @@ fun StashSceneDetailsScreen(
         formatDurationSeconds(currentScene.durationSeconds)
     }
 
+    val allStudios by viewModel.allStudios.collectAsStateWithLifecycle()
+    val landscapeLogoState = LocalLandscapeLogoState.current
     val pornhubHdCoverState = LocalPornhubHdCoverState.current
     val hdOverride = pornhubHdCoverState.rememberHdCover(currentScene, enabled = isPornhubScene)
     val resolvedDominantCoverUrl = remember(hdOverride, currentScene.coverUrl) {
@@ -796,6 +863,8 @@ fun StashSceneDetailsScreen(
         .collectAsStateWithLifecycle()
     val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
         .collectAsStateWithLifecycle()
+    val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
+        .collectAsStateWithLifecycle()
     val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
         .collectAsStateWithLifecycle()
     val hidePlayButton by com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton
@@ -803,63 +872,172 @@ fun StashSceneDetailsScreen(
     val trailerCaptureEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.trailerCaptureEnabled
         .collectAsStateWithLifecycle()
 
-    val resolvedDominantStudioLogoUrl = remember(
-        currentScene.studioLogo,
+    val rawDominantStudioName = remember(
         currentScene.studioName,
         currentScene.parentStudioName,
         currentScene.studioId,
+        currentScene.id
+    ) {
+        currentScene.studioName?.trim().orEmpty()
+            .ifEmpty { currentScene.parentStudioName?.trim().orEmpty() }
+            .ifEmpty {
+                if (currentScene.studioId.equals("sexmex", ignoreCase = true) ||
+                    currentScene.id.contains("sexmex", ignoreCase = true)
+                ) {
+                    "SexMex"
+                } else {
+                    ""
+                }
+            }
+    }
+    val parentDominantStudioName = remember(currentScene.parentStudioName) {
+        currentScene.parentStudioName?.trim().orEmpty()
+    }
+    val resolvedDominantStudioLogoUrl = remember(
+        currentScene.studioLogo,
+        currentScene.studioId,
+        currentScene.parentStudioId,
         currentScene.id,
+        currentScene.isJavStash,
+        rawDominantStudioName,
+        parentDominantStudioName,
         sharedResolvedPrimaryLogoUrl,
+        allStudios,
+        landscapeLogoState.studioLogosByName,
         isPornhubScene,
         isXhamsterScene
     ) {
-        val rawStudioName = currentScene.studioName?.trim().orEmpty()
-            .ifEmpty { currentScene.parentStudioName?.trim().orEmpty() }
-        val fallbackPlatformLogo = when {
-            isPornhubScene ||
-                rawStudioName.equals("PornHub", ignoreCase = true) ||
-                currentScene.studioId.equals("pornhub", ignoreCase = true) ->
-                com.example.network.PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
-            isXhamsterScene ||
-                rawStudioName.equals("xHamster", ignoreCase = true) ||
-                currentScene.studioId.equals("xhamster", ignoreCase = true) ->
-                com.example.network.XhamsterCatalogScraper.XHAMSTER_LOGO_URL
-            rawStudioName.equals("SexMex", ignoreCase = true) ||
-                currentScene.studioId.equals("sexmex", ignoreCase = true) ||
-                currentScene.id.contains("sexmex", ignoreCase = true) ->
-                com.example.network.SexMexScraper.SEXMEX_LOGO_URL
-            else -> null
-        }
+        val studioKey = com.example.data.local.entity.normalizeStudioConfigKey(rawDominantStudioName)
+        val parentKey = com.example.data.local.entity.normalizeStudioConfigKey(parentDominantStudioName)
+        val targetStudioId = currentScene.studioId?.trim().orEmpty()
+        val targetParentId = currentScene.parentStudioId?.trim().orEmpty()
+        val roomPrimaryLogo = allStudios.firstOrNull { studio ->
+            studio.isJavStash == currentScene.isJavStash &&
+                !studio.logoUrl.isNullOrBlank() && (
+                (targetStudioId.isNotEmpty() && studio.stashDbId?.trim() == targetStudioId) ||
+                    (studioKey.isNotEmpty() && com.example.data.local.entity.normalizeStudioConfigKey(studio.name) == studioKey)
+                )
+        }?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val roomParentLogo = allStudios.firstOrNull { studio ->
+            studio.isJavStash == currentScene.isJavStash &&
+                !studio.logoUrl.isNullOrBlank() && (
+                (targetParentId.isNotEmpty() && studio.stashDbId?.trim() == targetParentId) ||
+                    (parentKey.isNotEmpty() && com.example.data.local.entity.normalizeStudioConfigKey(studio.name) == parentKey)
+                )
+        }?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackPlatformLogo = com.example.network.resolvePlatformStudioLogoUrl(
+            scene = currentScene,
+            isPornhubScene = isPornhubScene,
+            isXhamsterScene = isXhamsterScene
+        )
         currentScene.studioLogo?.trim()?.takeIf { it.isNotEmpty() }
             ?: sharedResolvedPrimaryLogoUrl?.trim()?.takeIf { it.isNotEmpty() }
-            ?: com.example.network.StashDbApiService.getCachedStudioLogo(rawStudioName)?.takeIf { it.isNotBlank() }
+            ?: roomPrimaryLogo
+            ?: landscapeLogoState.studioLogosByName[studioKey]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: com.example.network.StashDbApiService.getCachedStudioLogo(rawDominantStudioName)?.takeIf { it.isNotBlank() }
             ?: fallbackPlatformLogo
+            ?: roomParentLogo
+            ?: landscapeLogoState.studioLogosByName[parentKey]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: com.example.network.StashDbApiService.getCachedStudioLogo(parentDominantStudioName)?.takeIf { it.isNotBlank() }
             ?: ""
     }
-    val dominantPrimaryUrl = if (
-        dominantColorSource == com.example.ui.components.DominantColorSource.STUDIO_LOGO &&
-        resolvedDominantStudioLogoUrl.isNotBlank()
+    val isStudioLogoSource = dominantColorSource == com.example.ui.components.DominantColorSource.STUDIO_LOGO
+    val canAsyncResolveStudioLogo = !isCatalogueNativeAvatarScene &&
+        !isCurrentSceneSexMex &&
+        (rawDominantStudioName.isNotBlank() || !currentScene.studioId.isNullOrBlank())
+    var attemptedDominantStudioLogoLookup by remember(
+        currentScene.id,
+        currentScene.studioId,
+        rawDominantStudioName
     ) {
-        resolvedDominantStudioLogoUrl
-    } else {
-        resolvedDominantCoverUrl
+        mutableStateOf(false)
     }
-    val dominantFallbackUrl = if (
-        dominantColorSource == com.example.ui.components.DominantColorSource.STUDIO_LOGO
+    val shouldAwaitStudioLogoResolution = currentSettings.sceneDetailsDominantColor &&
+        isStudioLogoSource &&
+        resolvedDominantStudioLogoUrl.isBlank() &&
+        canAsyncResolveStudioLogo &&
+        !attemptedDominantStudioLogoLookup
+
+    LaunchedEffect(
+        currentScene.id,
+        currentScene.studioId,
+        rawDominantStudioName,
+        currentSettings.sceneDetailsDominantColor,
+        isStudioLogoSource,
+        resolvedDominantStudioLogoUrl,
+        attemptedDominantStudioLogoLookup
     ) {
-        resolvedDominantCoverUrl.ifBlank { currentScene.fallbackCoverUrl }
+        if (!currentSettings.sceneDetailsDominantColor ||
+            !isStudioLogoSource ||
+            resolvedDominantStudioLogoUrl.isNotBlank() ||
+            !canAsyncResolveStudioLogo ||
+            attemptedDominantStudioLogoLookup
+        ) {
+            return@LaunchedEffect
+        }
+        try {
+            val apiKey = if (currentScene.isJavStash) {
+                latestSettings.javstashApiKey.ifBlank { com.example.data.TestDefaults.JAVSTASH_KEY }
+            } else {
+                latestSettings.stashDbApiKey.ifBlank { com.example.data.TestDefaults.STASHDB_KEY }
+            }
+            var resolved = if (rawDominantStudioName.isNotBlank()) {
+                com.example.network.StashDbApiService.resolveStudioLogoFromStashDb(
+                    studioName = rawDominantStudioName,
+                    apiKey = apiKey,
+                    isJavStash = currentScene.isJavStash
+                )
+            } else {
+                null
+            }
+            if (resolved.isNullOrBlank() && !currentScene.studioId.isNullOrBlank()) {
+                val studioDetails = com.example.network.StashDbApiService.findStudio(
+                    id = currentScene.studioId.orEmpty(),
+                    apiKey = apiKey,
+                    isJavStash = currentScene.isJavStash
+                )
+                resolved = studioDetails?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: studioDetails?.parentLogoUrl?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            if (!resolved.isNullOrBlank() && isActive) {
+                sharedResolvedPrimaryLogoUrl = resolved
+            }
+        } finally {
+            attemptedDominantStudioLogoLookup = true
+        }
+    }
+
+    val dominantPrimaryUrl = when {
+        shouldAwaitStudioLogoResolution -> null
+        isStudioLogoSource && resolvedDominantStudioLogoUrl.isNotBlank() -> resolvedDominantStudioLogoUrl
+        isStudioLogoSource && isCurrentSceneSexMex -> null
+        else -> resolvedDominantCoverUrl
+    }
+    val dominantFallbackUrl = when {
+        shouldAwaitStudioLogoResolution -> null
+        isStudioLogoSource -> resolvedDominantCoverUrl.ifBlank { currentScene.fallbackCoverUrl }
+        else -> currentScene.fallbackCoverUrl
+    }
+    val dominantFallbackDrawableRes = if (
+        !shouldAwaitStudioLogoResolution &&
+        isStudioLogoSource &&
+        (isCurrentSceneSexMex || rawDominantStudioName.equals("SexMex", ignoreCase = true))
+    ) {
+        R.drawable.ic_sexmex
     } else {
-        currentScene.fallbackCoverUrl
+        null
     }
     val dominantPalette = com.example.ui.components.rememberSceneDominantPalette(
         coverUrl = dominantPrimaryUrl,
         fallbackCoverUrl = dominantFallbackUrl,
-        enabled = currentSettings.sceneDetailsDominantColor,
+        enabled = currentSettings.sceneDetailsDominantColor && !shouldAwaitStudioLogoResolution,
         themePalette = palette,
-        fallbackPalette = null
+        fallbackPalette = null,
+        isPrimaryLogo = isStudioLogoSource && (resolvedDominantStudioLogoUrl.isNotBlank() || dominantFallbackDrawableRes != null),
+        fallbackDrawableRes = dominantFallbackDrawableRes
     )
     val useDominantTheme = currentSettings.sceneDetailsDominantColor && dominantPalette.isExtracted
-    val applyDominantBackdrop = currentSettings.sceneDetailsDominantColor
+    val applyDominantBackdrop = useDominantTheme
     val stageIsLight = isAppLightTheme()
     // Stage-Style Cards work independently of Dominant Color Background.
     val useStageCardsStyle = stageCardsEnabled
@@ -871,6 +1049,8 @@ fun StashSceneDetailsScreen(
     }
     val effectiveTextPrimary = if (useDominantTheme) dominantPalette.onContainerColor else palette.textPrimary
     val effectiveTextSecondary = if (useDominantTheme) dominantPalette.onContainerSecondaryColor else palette.textSecondary
+    val effectiveActionAccent = if (useDominantTheme) dominantPalette.actionAccentColor else accent
+    val effectiveBorderColor = if (useDominantTheme) dominantPalette.borderColor else palette.border
     val backdropBrush = remember(
         dominantPalette.topBackdropColor,
         dominantPalette.midBackdropColor,
@@ -903,7 +1083,7 @@ fun StashSceneDetailsScreen(
                     navIconType = NavIconType.BACK,
                     onNavClick = onBack,
                     showBorder = false,
-                    containerColor = if (applyDominantBackdrop) dominantPalette.headerColor else null,
+                    containerColor = if (useDominantTheme) dominantPalette.headerColor else null,
                     actionContainerColor = effectiveHeaderCircleColor,
                     titleColor = if (useDominantTheme) dominantPalette.onContainerColor else null,
                     actions = {
@@ -941,6 +1121,8 @@ fun StashSceneDetailsScreen(
                             viewModel = viewModel,
                             currentScene = currentScene,
                             iconTint = effectiveHeaderTint,
+                            accentColor = effectiveActionAccent,
+                            trackColor = effectiveBorderColor,
                             circleContainerColor = effectiveHeaderCircleColor,
                             onShowCompletedSheet = { showCompletedDownloadSheet = true },
                             onShowQualitySheet = {
@@ -978,6 +1160,7 @@ fun StashSceneDetailsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
+                    .elasticOverscroll(sceneDetailsScrollState)
                     .verticalScroll(sceneDetailsScrollState)
                     .testTag("stash_scene_details_container")
             ) {
@@ -1000,8 +1183,8 @@ fun StashSceneDetailsScreen(
                     useStageCardsStyle = useStageCardsStyle,
                     stageIsLight = stageIsLight,
                     keepStageCardWhilePlaying = keepStageCardWhilePlaying,
-                    dominantPlayButtonColor = if (useDominantTheme) dominantPalette.playButtonColor else null,
-                    onDominantPlayButtonColor = if (useDominantTheme) dominantPalette.onPlayButtonColor else null,
+                    dominantPlayButtonColor = if (useDominantTheme && dominantPlayButtonEnabled) dominantPalette.playButtonColor else null,
+                    onDominantPlayButtonColor = if (useDominantTheme && dominantPlayButtonEnabled) dominantPalette.onPlayButtonColor else null,
                     hidePlayButton = hidePlayButton,
                     trailerCaptureEnabled = trailerCaptureEnabled
                 )
@@ -1067,7 +1250,7 @@ fun StashSceneDetailsScreen(
                                 if (!dateText.isNullOrBlank()) {
                                     Text(
                                         text = dateText,
-                                        color = if (isUpcomingScene) accent else effectiveTextSecondary,
+                                        color = if (isUpcomingScene) effectiveActionAccent else effectiveTextSecondary,
                                         fontSize = 14.sp,
                                         fontWeight = if (isUpcomingScene) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
@@ -1078,16 +1261,16 @@ fun StashSceneDetailsScreen(
                                 if (isUpcomingScene) {
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = accent.copy(alpha = 0.14f),
+                                        color = effectiveActionAccent.copy(alpha = 0.14f),
                                         border = androidx.compose.foundation.BorderStroke(
                                             width = 0.8.dp,
-                                            color = accent.copy(alpha = 0.34f)
+                                            color = effectiveActionAccent.copy(alpha = 0.34f)
                                         ),
                                         modifier = Modifier.testTag("scene_details_prerelease_badge")
                                     ) {
                                         Text(
                                             text = stringResource(R.string.scene_details_prerelease),
-                                            color = accent,
+                                            color = effectiveActionAccent,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             letterSpacing = 0.2.sp,
@@ -1113,17 +1296,21 @@ fun StashSceneDetailsScreen(
 
                     SceneDetailsDescriptionSection(
                         rawDetails = currentScene.details,
-                        isPornhubScene = isPornhubScene,
+                        isPlatformVideoScene = isCatalogueNativeAvatarScene,
                         translateDescriptions = currentSettings.translateDescriptions,
-                        descriptionTargetLang = currentSettings.descriptionTargetLang
+                        descriptionTargetLang = currentSettings.descriptionTargetLang,
+                        headingColor = effectiveTextPrimary,
+                        textColor = effectiveTextSecondary,
+                        mutedTextColor = if (useDominantTheme) effectiveTextSecondary.copy(alpha = 0.78f) else palette.textMuted,
+                        actionColor = effectiveActionAccent
                     )
 
-                    val photosetItems = if (isPornhubScene) emptyList() else photosetResult?.items.orEmpty()
+                    val photosetItems = if (isCatalogueNativeAvatarScene) emptyList() else photosetResult?.items.orEmpty()
                     SceneDetailsPhotosetSection(
                         viewModel = viewModel,
                         currentScene = currentScene,
                         photosetItems = photosetItems,
-                        isPornhubScene = isPornhubScene,
+                        isPlatformVideoScene = isCatalogueNativeAvatarScene,
                         highQualityJavPhotoset = currentSettings.highQualityJavPhotoset,
                         isBetaTest = isBetaTest,
                         onOpenFullGallery = {
@@ -1135,7 +1322,11 @@ fun StashSceneDetailsScreen(
                         },
                         onOpenPhotoIndex = { idx -> directPreviewPhotoIndex = idx },
                         useStageCardsStyle = useStageCardsStyle,
-                        stageIsLight = stageIsLight
+                        stageIsLight = stageIsLight,
+                        headingColor = effectiveTextPrimary,
+                        actionColor = effectiveActionAccent,
+                        dominantChipColor = if (useDominantTheme) dominantPalette.chipColor else null,
+                        dominantBorderColor = if (useDominantTheme) dominantPalette.borderColor else null
                     )
 
                     SceneDetailsPerformersSection(
@@ -1152,7 +1343,9 @@ fun StashSceneDetailsScreen(
                             pendingUnfollowPerformerKey = perf.id.ifBlank { perf.name.trim().lowercase(Locale.US) }
                         },
                         headingColor = effectiveTextPrimary,
-                        nameColor = effectiveTextPrimary
+                        nameColor = effectiveTextPrimary,
+                        avatarBgColor = if (useDominantTheme) dominantPalette.cardColor else null,
+                        avatarBorderColor = if (useDominantTheme) dominantPalette.borderColor else null
                     )
 
                     SceneDetailsStudioSectionContainer(
@@ -1173,7 +1366,14 @@ fun StashSceneDetailsScreen(
                             pendingUnfollowStudioId = studioId
                             pendingUnfollowStudioName = studioName
                             pendingUnfollowStudioIsJav = isJavStash
-                        }
+                        },
+                        headingColor = effectiveTextPrimary,
+                        labelColor = effectiveTextSecondary,
+                        nameColor = effectiveTextPrimary,
+                        dividerColor = if (useDominantTheme) dominantPalette.borderColor else null,
+                        fallbackCardBgColor = if (useDominantTheme) dominantPalette.cardColor else null,
+                        fallbackBorderColor = if (useDominantTheme) dominantPalette.borderColor else null,
+                        initialsAccentColor = effectiveActionAccent
                     )
 
                     if (currentScene.tagNames.isNotEmpty()) {
@@ -1181,14 +1381,18 @@ fun StashSceneDetailsScreen(
                             sceneId = currentScene.id,
                             tags = currentScene.tagNames,
                             onTagClick = { tagName ->
-                                viewModel.openHomeCatalogTag(currentScene, tagName)
+                                if (!isCatalogueNativeAvatarScene) {
+                                    viewModel.openHomeCatalogTag(currentScene, tagName)
+                                }
                             },
+                            tagsClickable = !isCatalogueNativeAvatarScene,
                             useStageCardsStyle = useStageCardsStyle,
                             stageIsLight = stageIsLight,
                             headingColor = effectiveTextPrimary,
                             dominantCardColor = if (useDominantTheme) dominantPalette.cardColor else null,
                             dominantChipColor = if (useDominantTheme) dominantPalette.chipColor else null,
-                            dominantContentColor = if (useDominantTheme) dominantPalette.onContainerColor else null
+                            dominantContentColor = if (useDominantTheme) dominantPalette.onContainerColor else null,
+                            dominantBorderColor = if (useDominantTheme) dominantPalette.borderColor else null
                         )
                     }
 
@@ -1203,6 +1407,15 @@ fun StashSceneDetailsScreen(
                     }
 
                     if (targetStudioUrl != null) {
+                        val isVideoPageLink = remember(targetStudioUrl, currentScene.studioUrl, isCatalogueNativeAvatarScene) {
+                            val lower = targetStudioUrl.lowercase(Locale.US)
+                            val looksLikeWatchUrl = lower.contains("/videos/") ||
+                                lower.contains("view_video.php") ||
+                                lower.contains("/watch")
+                            val matchesStudioUrl = !currentScene.studioUrl.isNullOrBlank() &&
+                                targetStudioUrl.equals(currentScene.studioUrl?.trim(), ignoreCase = true)
+                            looksLikeWatchUrl || (isCatalogueNativeAvatarScene && !matchesStudioUrl)
+                        }
                         Spacer(modifier = Modifier.height(24.dp))
                         Text(
                             text = stringResource(R.string.scene_details_links_heading),
@@ -1244,15 +1457,21 @@ fun StashSceneDetailsScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Icon(
-                                imageVector = appIcon(AppIconRole.STUDIO),
-                                contentDescription = stringResource(R.string.scene_details_studio_link_cd),
+                                imageVector = appIcon(if (isVideoPageLink) AppIconRole.PLAY else AppIconRole.STUDIO),
+                                contentDescription = stringResource(
+                                    if (isVideoPageLink) R.string.scene_details_video_link_cd
+                                    else R.string.scene_details_studio_link_cd
+                                ),
                                 tint = effectiveTextPrimary,
                                 modifier = Modifier.size(24.dp)
                             )
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.scene_details_studio_heading),
+                                    text = stringResource(
+                                        if (isVideoPageLink) R.string.scene_details_video_page_heading
+                                        else R.string.scene_details_studio_heading
+                                    ),
                                     color = effectiveTextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -1366,13 +1585,13 @@ private fun SceneDetailsDownloadActionButton(
     viewModel: MainViewModel,
     currentScene: StashScene,
     iconTint: Color,
+    accentColor: Color,
+    trackColor: Color,
     circleContainerColor: Color? = null,
     onShowCompletedSheet: () -> Unit,
     onShowQualitySheet: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val palette = LocalVaultPalette.current
-    val accent = LocalAccentColor.current
 
     val sceneDownload by remember(viewModel, currentScene.id) {
         viewModel.downloadsBySceneId
@@ -1406,13 +1625,13 @@ private fun SceneDetailsDownloadActionButton(
                 CircularProgressIndicator(
                     progress = { frac },
                     modifier = Modifier.size(28.dp),
-                    color = accent,
-                    trackColor = palette.border,
+                    color = accentColor,
+                    trackColor = trackColor,
                     strokeWidth = 2.4.dp
                 )
                 Text(
                     text = "${download.progressPercent}",
-                    color = accent,
+                    color = accentColor,
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -1420,14 +1639,14 @@ private fun SceneDetailsDownloadActionButton(
             } else if (isDownloadActive) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(26.dp),
-                    color = accent,
-                    trackColor = palette.border,
+                    color = accentColor,
+                    trackColor = trackColor,
                     strokeWidth = 2.dp
                 )
                 Icon(
                     imageVector = appIcon(AppIconRole.DOWNLOAD, isActive = true),
                     contentDescription = stringResource(R.string.scene_details_download_queued_cd),
-                    tint = accent,
+                    tint = accentColor,
                     modifier = Modifier.size(14.dp)
                 )
             } else {
@@ -1442,7 +1661,7 @@ private fun SceneDetailsDownloadActionButton(
                     } else {
                         stringResource(R.string.scene_details_download_scene_cd)
                     },
-                    tint = if (isDownloadCompleted) accent else iconTint,
+                    tint = if (isDownloadCompleted) accentColor else iconTint,
                     modifier = Modifier.size(iconSize)
                 )
             }

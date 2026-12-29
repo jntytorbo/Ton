@@ -104,10 +104,14 @@ data class StashScene(
 )
 
 fun isPornhubCatalogScene(scene: StashScene): Boolean {
-    if (scene.id.startsWith("ph_", ignoreCase = true)) return true
+    val idTrim = scene.id.trim()
+    if (idTrim.startsWith("ph_", ignoreCase = true)) return true
+    if (PornhubScraper.extractViewKey(idTrim) != null) return true
     if (scene.studioId.equals("pornhub", ignoreCase = true)) return true
     if (scene.studioName.equals("PornHub", ignoreCase = true)) return true
     if (scene.studioUrl?.contains("pornhub.com", ignoreCase = true) == true) return true
+    if (scene.coverUrl?.contains("phncdn.com", ignoreCase = true) == true) return true
+    if (scene.fallbackCoverUrl?.contains("phncdn.com", ignoreCase = true) == true) return true
     return scene.sceneUrls.any {
         it.type.equals("PornHub", ignoreCase = true) ||
             it.url.contains("pornhub.com", ignoreCase = true)
@@ -134,6 +138,30 @@ fun isStashDbOrJavStashAvatarUrl(url: String?): Boolean {
     if (clean.isEmpty()) return false
     return clean.contains("stashdb.org", ignoreCase = true) ||
         clean.contains("javstash.org", ignoreCase = true)
+}
+
+fun resolvePlatformStudioLogoUrl(
+    scene: StashScene,
+    isPornhubScene: Boolean = isPornhubCatalogScene(scene),
+    isXhamsterScene: Boolean = isXhamsterCatalogScene(scene)
+): String? {
+    val rawStudioName = scene.studioName?.trim().orEmpty()
+        .ifEmpty { scene.parentStudioName?.trim().orEmpty() }
+    return when {
+        isPornhubScene ||
+            rawStudioName.equals("PornHub", ignoreCase = true) ||
+            scene.studioId.equals("pornhub", ignoreCase = true) ->
+            PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
+        isXhamsterScene ||
+            rawStudioName.equals("xHamster", ignoreCase = true) ||
+            scene.studioId.equals("xhamster", ignoreCase = true) ->
+            XhamsterCatalogScraper.XHAMSTER_LOGO_URL
+        rawStudioName.equals("SexMex", ignoreCase = true) ||
+            scene.studioId.equals("sexmex", ignoreCase = true) ||
+            scene.id.contains("sexmex", ignoreCase = true) ->
+            SexMexScraper.SEXMEX_LOGO_URL
+        else -> null
+    }
 }
 
 data class SceneProbeEntry(

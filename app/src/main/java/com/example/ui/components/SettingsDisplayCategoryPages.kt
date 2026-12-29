@@ -28,6 +28,8 @@ import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.AppIconStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsDisplayHub(
@@ -60,7 +62,7 @@ fun SettingsDisplayThemeColorsPage(
     onAccentChange: (String) -> Unit,
     iconStyle: String,
     onIconStyleChange: (String) -> Unit,
-    showHeaderIconCircles: Boolean = false,
+    showHeaderIconCircles: Boolean = true,
     onShowHeaderIconCirclesChange: (Boolean) -> Unit = {},
     animationDurationMs: Int = AppMotion.DefaultNormalDurationMs,
     onAnimationDurationMsChange: (Int) -> Unit = {},
@@ -142,7 +144,7 @@ fun SettingsDisplayThemeColorsPage(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = "Header Icon Circles",
+                    title = stringResource(id = R.string.settings_header_circles_title),
                     trailing = {
                         AppSwitch(
                             checked = showHeaderIconCircles,
@@ -419,11 +421,15 @@ fun SettingsDisplaySceneDetailsPage(
     val context = LocalContext.current
     val settingsColors = rememberSettingsColors()
     LaunchedEffect(context) {
-        SceneDetailsCardStylePreferences.hydrate(context)
+        withContext(Dispatchers.IO) {
+            SceneDetailsCardStylePreferences.hydrate(context)
+        }
     }
     val stageCardsEnabled by SceneDetailsCardStylePreferences.stageCardsEnabled
         .collectAsStateWithLifecycle()
     val dominantColorSource by SceneDetailsCardStylePreferences.dominantColorSource
+        .collectAsStateWithLifecycle()
+    val dominantPlayButtonEnabled by SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
         .collectAsStateWithLifecycle()
     val keepStageCardWhilePlaying by SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
         .collectAsStateWithLifecycle()
@@ -456,6 +462,7 @@ fun SettingsDisplaySceneDetailsPage(
             GroupedCard(colors = settingsColors) {
                 SettingsRow(
                     title = stringResource(id = R.string.settings_scene_details_hide_play_button_title),
+                    subtitle = stringResource(id = R.string.settings_scene_details_hide_play_button_subtitle),
                     trailing = {
                         AppSwitch(
                             checked = hidePlayButton,
@@ -477,6 +484,7 @@ fun SettingsDisplaySceneDetailsPage(
 
                 SettingsRow(
                     title = stringResource(id = R.string.settings_scene_details_stage_cards_title),
+                    subtitle = stringResource(id = R.string.settings_scene_details_stage_cards_subtitle),
                     trailing = {
                         AppSwitch(
                             checked = stageCardsEnabled,
@@ -498,6 +506,7 @@ fun SettingsDisplaySceneDetailsPage(
 
                 SettingsRow(
                     title = stringResource(id = R.string.settings_scene_details_keep_card_playing_title),
+                    subtitle = stringResource(id = R.string.settings_scene_details_keep_card_playing_subtitle),
                     trailing = {
                         AppSwitch(
                             checked = keepStageCardWhilePlaying,
@@ -543,6 +552,7 @@ fun SettingsDisplaySceneDetailsPage(
 
                 SettingsRow(
                     title = stringResource(id = R.string.settings_scene_details_dominant_color_title),
+                    subtitle = stringResource(id = R.string.settings_scene_details_dominant_color_subtitle),
                     trailing = {
                         AppSwitch(
                             checked = sceneDetailsDominantColor,
@@ -564,7 +574,7 @@ fun SettingsDisplaySceneDetailsPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = SettingsTokens.RowHorizontalPadding, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = stringResource(id = R.string.settings_scene_details_dominant_source_title),
@@ -575,6 +585,15 @@ fun SettingsDisplaySceneDetailsPage(
                                 ),
                                 color = settingsColors.textPrimary
                             )
+                            Text(
+                                text = stringResource(id = R.string.settings_scene_details_dominant_source_subtitle),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 17.sp
+                                ),
+                                color = settingsColors.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
                             SlidingCapsuleTabBar(
                                 tabs = sourceTabs,
                                 selectedIndex = selectedSourceIndex,
@@ -594,6 +613,29 @@ fun SettingsDisplaySceneDetailsPage(
                                 }
                             )
                         }
+                        SettingsDivider(colors = settingsColors)
+                        SettingsRow(
+                            title = stringResource(id = R.string.settings_scene_details_dominant_play_button_title),
+                            subtitle = stringResource(id = R.string.settings_scene_details_dominant_play_button_subtitle),
+                            trailing = {
+                                AppSwitch(
+                                    checked = dominantPlayButtonEnabled,
+                                    onCheckedChange = { next ->
+                                        SceneDetailsCardStylePreferences.setDominantPlayButtonEnabled(context, next)
+                                        onPreferenceChanged()
+                                    },
+                                    modifier = Modifier.testTag("scene_details_dominant_play_button_switch")
+                                )
+                            },
+                            onClick = {
+                                SceneDetailsCardStylePreferences.setDominantPlayButtonEnabled(
+                                    context,
+                                    !dominantPlayButtonEnabled
+                                )
+                                onPreferenceChanged()
+                            },
+                            modifier = Modifier.testTag("settings_scene_details_dominant_play_button_row")
+                        )
                     }
                 }
             }

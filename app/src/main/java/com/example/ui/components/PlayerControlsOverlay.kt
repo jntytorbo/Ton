@@ -1006,7 +1006,7 @@ fun PlayerControlsOverlay(
                                                             .clip(RoundedCornerShape(16.dp))
                                                             .background(itemSubtleSurfaceColor)
                                                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                                     ) {
                                                         // 1. Multi-Color Spectrum Slider (Text Color)
                                                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1045,9 +1045,7 @@ fun PlayerControlsOverlay(
                                                                 onValueChange = { onSubtitleColorFractionChange?.invoke(it) },
                                                                 trackHeight = 6.dp,
                                                                 thumbDiameter = 15.dp,
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .height(28.dp)
+                                                                modifier = Modifier.fillMaxWidth()
                                                             )
                                                         }
 
@@ -1079,9 +1077,7 @@ fun PlayerControlsOverlay(
                                                                 thumbDiameter = 14.dp,
                                                                 activeColor = accent,
                                                                 inactiveColor = palette.textSecondary.copy(alpha = 0.25f),
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .height(28.dp)
+                                                                modifier = Modifier.fillMaxWidth()
                                                             )
                                                         }
 
@@ -1113,9 +1109,7 @@ fun PlayerControlsOverlay(
                                                                 thumbDiameter = 14.dp,
                                                                 activeColor = accent,
                                                                 inactiveColor = palette.textSecondary.copy(alpha = 0.25f),
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .height(28.dp)
+                                                                modifier = Modifier.fillMaxWidth()
                                                             )
                                                         }
 
@@ -1147,9 +1141,7 @@ fun PlayerControlsOverlay(
                                                                 thumbDiameter = 14.dp,
                                                                 activeColor = accent,
                                                                 inactiveColor = palette.textSecondary.copy(alpha = 0.25f),
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .height(28.dp)
+                                                                modifier = Modifier.fillMaxWidth()
                                                             )
                                                         }
 

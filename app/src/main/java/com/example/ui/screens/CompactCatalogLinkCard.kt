@@ -14,7 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -494,32 +495,51 @@ fun CompactCatalogLinkCard(
                         Modifier.pointerInput(scene.id, enableSwipeTrailerPreview) {
                             val startThresholdPx = 28.dp.toPx()
                             val stopThresholdPx = -24.dp.toPx()
-                            var totalDragX = 0f
-                            var gestureTriggered = false
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    totalDragX = 0f
-                                    gestureTriggered = false
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    totalDragX += dragAmount
-                                    if (!gestureTriggered) {
-                                        if (totalDragX >= startThresholdPx) {
-                                            gestureTriggered = true
-                                            change.consume()
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            currentOnStartSwipeTrailer?.invoke()
-                                        } else if (currentIsSwipeTrailerActive && totalDragX <= stopThresholdPx) {
-                                            gestureTriggered = true
-                                            change.consume()
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            currentOnStopSwipeTrailer?.invoke()
+                            val touchSlopPx = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var totalDragX = 0f
+                                var totalDragY = 0f
+                                var lockedHorizontal = false
+                                var abortedForVertical = false
+                                var gestureTriggered = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    val dx = change.position.x - change.previousPosition.x
+                                    val dy = change.position.y - change.previousPosition.y
+                                    totalDragX += dx
+                                    totalDragY += dy
+                                    if (!lockedHorizontal && !abortedForVertical) {
+                                        val absX = kotlin.math.abs(totalDragX)
+                                        val absY = kotlin.math.abs(totalDragY)
+                                        if (absY > touchSlopPx && absY > absX) {
+                                            abortedForVertical = true
+                                            break
+                                        } else if (absX > touchSlopPx && absX > absY * 1.25f) {
+                                            lockedHorizontal = true
                                         }
-                                    } else {
-                                        change.consume()
+                                    }
+                                    if (lockedHorizontal) {
+                                        if (!gestureTriggered) {
+                                            if (totalDragX >= startThresholdPx) {
+                                                gestureTriggered = true
+                                                change.consume()
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                currentOnStartSwipeTrailer?.invoke()
+                                            } else if (currentIsSwipeTrailerActive && totalDragX <= stopThresholdPx) {
+                                                gestureTriggered = true
+                                                change.consume()
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                currentOnStopSwipeTrailer?.invoke()
+                                            }
+                                        } else {
+                                            change.consume()
+                                        }
                                     }
                                 }
-                            )
+                            }
                         }
                     } else {
                         Modifier

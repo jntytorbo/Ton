@@ -148,12 +148,14 @@ data class SettingsEntity(
     val showSavedPerformerHeartBadge: Boolean = true,
     val sceneDetailsDominantColor: Boolean = false,
     val animationDurationMs: Int = 500,
-    val showHeaderIconCircles: Boolean = false,
+    val showHeaderIconCircles: Boolean = true,
     val hideHomeCatalogSortLabels: Boolean = true,
     val customCatalogNamesJson: String = "{}",
     val heroModeEnabled: Boolean = false,
     val heroDisplayStyle: String = HeroDisplayStyle.CARD_STAGE.id,
-    val heroCatalogIds: List<String> = emptyList()
+    val heroCatalogIds: List<String> = emptyList(),
+    val groupPornhubCatalogs: Boolean = false,
+    val groupXhamsterCatalogs: Boolean = false
 )
 
 enum class NavBarStyle(val id: String, val label: String) {

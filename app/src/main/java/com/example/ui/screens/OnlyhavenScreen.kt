@@ -639,6 +639,11 @@ fun OnlyhavenScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 modifier = Modifier
                                                     .fillMaxSize()
+                                                    .elasticOverscroll(
+                                                        scrollableState = creatorsListState,
+                                                        allowStartStretch = false,
+                                                        allowEndStretch = true
+                                                    )
                                                     .testTag("onlyhaven_creators_list")
                                             ) {
                                                 item(key = "onlyhaven_section_header") {
@@ -906,6 +911,11 @@ fun OnlyhavenScreen(
                                                 verticalArrangement = Arrangement.spacedBy(gridSpacing),
                                                 modifier = Modifier
                                                     .fillMaxSize()
+                                                    .elasticOverscroll(
+                                                        scrollableState = postsGridState,
+                                                        allowStartStretch = false,
+                                                        allowEndStretch = true
+                                                    )
                                                     .testTag("onlyhaven_posts_grid")
                                             ) {
                                                 item(

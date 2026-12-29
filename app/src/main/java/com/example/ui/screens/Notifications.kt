@@ -223,6 +223,7 @@ fun NotificationsScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.clearBackgroundLockSuppression()
         hasSystemNotificationPermission = granted && SceneNotificationHelper.hasNotificationPermission(context)
         if (granted) {
             Toast.makeText(context, "Phone notifications enabled", Toast.LENGTH_SHORT).show()
@@ -252,6 +253,7 @@ fun NotificationsScreen(
             !SceneNotificationHelper.hasRequestedRuntimePermission(context)
         ) {
             SceneNotificationHelper.markRuntimePermissionRequested(context)
+            viewModel.suppressNextBackgroundLock()
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -842,6 +844,11 @@ fun NotificationsScreen(
                         state = notificationsListState,
                         modifier = Modifier
                             .fillMaxSize()
+                            .elasticOverscroll(
+                                scrollableState = notificationsListState,
+                                allowStartStretch = false,
+                                allowEndStretch = true
+                            )
                             .testTag("notifications_list"),
                         contentPadding = PaddingValues(
                             start = SettingsTokens.PageGutter,

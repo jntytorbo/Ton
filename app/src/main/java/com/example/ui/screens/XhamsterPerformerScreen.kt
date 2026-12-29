@@ -597,6 +597,7 @@ fun XhamsterPerformerScreen(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier
                             .fillMaxSize()
+                            .elasticOverscroll(gridState)
                             .testTag("xhamster_performer_scenes_grid"),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 120.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),

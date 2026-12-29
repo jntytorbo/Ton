@@ -62,7 +62,9 @@ data class PornhubSceneMetadata(
     val performers: List<Pair<String, String?>> = emptyList(),
     val performerChips: List<PornhubPerformerChip> = emptyList(),
     val previewVideoUrl: String? = null,
-    val durationSeconds: Int? = null
+    val durationSeconds: Int? = null,
+    val uploaderName: String? = null,
+    val uploaderUrl: String? = null
 )
 
 data class PornhubExtractionBundle(
@@ -969,13 +971,16 @@ object VideoResolvers {
             }
         }
 
-        if (allPerformers.isEmpty()) {
-            val uploaderEl = doc.selectFirst(".userInfo .usernameBadgesWrapper a, .userInfo .usernameWrap a")
-            val uploaderName = uploaderEl?.text()?.trim()
-            val uploaderHref = uploaderEl?.attr("href")?.trim()
-            val uploaderImg = doc.selectFirst(".userInfo .userAvatar img")
-            val uploaderAvatar = uploaderImg?.attr("data-src")?.takeIf { it.isNotBlank() }
-                ?: uploaderImg?.attr("src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+        val uploaderEl = doc.selectFirst(".userInfo .usernameBadgesWrapper a, .userInfo .usernameWrap a")
+        val uploaderName = uploaderEl?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val uploaderHref = uploaderEl?.attr("href")?.trim()?.takeIf { it.isNotBlank() }?.let {
+            if (it.startsWith("http", ignoreCase = true)) it else "https://www.pornhub.com$it"
+        }?.takeIf { PornhubScraper.isAllowedProfileUrl(it) }
+        val uploaderImg = doc.selectFirst(".userInfo .userAvatar img")
+        val uploaderAvatar = uploaderImg?.attr("data-src")?.takeIf { it.isNotBlank() }
+            ?: uploaderImg?.attr("src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+
+        if (allPerformers.isEmpty() && !uploaderName.isNullOrBlank()) {
             addPerformerCandidate(uploaderName, uploaderAvatar, uploaderHref)
         }
 
@@ -990,7 +995,9 @@ object VideoResolvers {
             performers = allPerformers,
             performerChips = allPerformerChips,
             previewVideoUrl = extractedPreviewUrl,
-            durationSeconds = extractedDurationSeconds
+            durationSeconds = extractedDurationSeconds,
+            uploaderName = uploaderName,
+            uploaderUrl = uploaderHref
         )
     }
 

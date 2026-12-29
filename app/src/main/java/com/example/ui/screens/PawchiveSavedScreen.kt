@@ -325,6 +325,7 @@ fun PawchiveSavedScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .elasticOverscroll(creatorsListState)
                                         .testTag("pawchive_saved_creators_list")
                                 ) {
                                     item(key = "pawchive_saved_creators_header") {
@@ -403,6 +404,7 @@ fun PawchiveSavedScreen(
                                     verticalArrangement = Arrangement.spacedBy(gridSpacing),
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .elasticOverscroll(postsGridState)
                                         .testTag("pawchive_saved_posts_grid")
                                 ) {
                                     item(

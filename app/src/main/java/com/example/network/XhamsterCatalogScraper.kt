@@ -16,6 +16,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class XhamsterProfileSort(
@@ -211,6 +212,12 @@ data class XhamsterFeedPage(
     val hasNextPage: Boolean,
     val pageTitle: String? = null,
     val profileDetails: XhamsterProfileDetails? = null
+)
+
+data class XhamsterVideoWatchMetadata(
+    val coverUrl: String? = null,
+    val durationSeconds: Int? = null,
+    val previewVideoUrl: String? = null
 )
 
 object XhamsterCatalogScraper {
@@ -542,6 +549,74 @@ object XhamsterCatalogScraper {
         }
 
         HttpPageResponse(body = body, finalUrl = finalUrl, statusCode = code)
+    }
+
+    private val watchMetadataCache = ConcurrentHashMap<String, XhamsterVideoWatchMetadata>()
+
+    suspend fun fetchVideoWatchMetadata(rawUrl: String): XhamsterVideoWatchMetadata? = withContext(Dispatchers.IO) {
+        val cleanUrl = rawUrl.trim().substringBefore('#')
+        if (cleanUrl.isEmpty() || !XhamsterScraper.isXhamsterUrl(cleanUrl)) return@withContext null
+        val cacheKey = cleanUrl.substringBefore('?').trimEnd('/').lowercase(Locale.US)
+        watchMetadataCache[cacheKey]?.let { return@withContext it }
+
+        val response = runCatching { requestPage(cleanUrl, acceptJson = false) }.getOrNull()
+            ?: return@withContext null
+        if (isBlockedResponse(response.statusCode, response.body) || response.body.isBlank()) {
+            return@withContext null
+        }
+
+        val doc = runCatching { Jsoup.parse(response.body, response.finalUrl) }.getOrNull()
+            ?: return@withContext null
+
+        val coverUrl = listOfNotNull(
+            doc.selectFirst("meta[property=og:image]")?.attr("content"),
+            doc.selectFirst("meta[name=twitter:image]")?.attr("content")
+        )
+            .map { decodeMediaUrl(it) }
+            .firstOrNull { it.startsWith("http", ignoreCase = true) }
+
+        val metaDuration = doc.selectFirst("meta[property=video:duration], meta[itemprop=duration]")
+            ?.attr("content")
+            ?.trim()
+        val parsedMetaDur = metaDuration?.toIntOrNull()?.takeIf { it > 0 }
+            ?: parseDurationToSeconds(metaDuration)
+        val jsonLdDuration = Regex(""""duration"\s*:\s*(?:"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?"|(\d+))""", RegexOption.IGNORE_CASE)
+            .find(response.body)
+            ?.let { match ->
+                val directSec = match.groupValues.getOrNull(4)?.toIntOrNull()
+                if (directSec != null && directSec > 0) {
+                    directSec
+                } else {
+                    val h = match.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
+                    val m = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+                    val s = match.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+                    (h * 3600 + m * 60 + s).takeIf { it > 0 }
+                }
+            }
+        val durationSeconds = parsedMetaDur ?: jsonLdDuration
+
+        val previewVideoUrl = sequenceOf(
+            doc.selectFirst("meta[property=og:video:url], meta[property=og:video]")?.attr("content"),
+            Regex(""""(?:trailerURL|trailerUrl|thumbTrailerUrl|previewVideoUrl)"\s*:\s*"([^"]+)"""").find(response.body)?.groupValues?.getOrNull(1)
+        )
+            .filterNotNull()
+            .map { decodeMediaUrl(it) }
+            .firstOrNull {
+                it.startsWith("http", ignoreCase = true) &&
+                    (it.contains(".mp4", ignoreCase = true) || it.contains(".webm", ignoreCase = true) || it.contains(".m3u8", ignoreCase = true))
+            }
+
+        if (coverUrl == null && durationSeconds == null && previewVideoUrl == null) {
+            return@withContext null
+        }
+
+        val result = XhamsterVideoWatchMetadata(
+            coverUrl = coverUrl,
+            durationSeconds = durationSeconds,
+            previewVideoUrl = previewVideoUrl
+        )
+        watchMetadataCache[cacheKey] = result
+        result
     }
 
     suspend fun searchPerformers(query: String): List<XhamsterPerformerSearchResult> {

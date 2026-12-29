@@ -251,20 +251,9 @@ object StudioTrailerExtractor {
         return cached
     }
 
-    fun isPornhubScene(scene: StashScene): Boolean {
-        return scene.id.startsWith("ph_", ignoreCase = true) ||
-            scene.studioId.equals("pornhub", ignoreCase = true) ||
-            scene.studioName.equals("PornHub", ignoreCase = true) ||
-            scene.studioUrl?.contains("pornhub.com", ignoreCase = true) == true ||
-            scene.sceneUrls.any { it.url.contains("pornhub.com", ignoreCase = true) }
-    }
+    fun isPornhubScene(scene: StashScene): Boolean = isPornhubCatalogScene(scene)
 
-    fun isXhamsterScene(scene: StashScene): Boolean {
-        return scene.id.startsWith("xh_", ignoreCase = true) ||
-            scene.studioId.equals("xhamster", ignoreCase = true) ||
-            scene.studioName.equals("xHamster", ignoreCase = true) ||
-            scene.sceneUrls.any { XhamsterScraper.isXhamsterUrl(it.url) }
-    }
+    fun isXhamsterScene(scene: StashScene): Boolean = isXhamsterCatalogScene(scene)
 
     fun purgeTrailerCacheForScene(
         context: Context,

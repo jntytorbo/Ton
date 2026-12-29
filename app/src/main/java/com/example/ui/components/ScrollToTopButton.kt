@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,18 +57,13 @@ fun ScrollToTopButton(
                 ),
         modifier = modifier
     ) {
-        Surface(
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .padding(bottom = bottomPadding, end = endPadding)
-                .size(size)
-                .scale(scale)
-                .vaultTopGlow(cornerRadius = size / 2)
+                .minimumInteractiveComponentSize()
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(CircleShape)
-                .border(
-                    width = 1.dp,
-                    color = palette.textSecondary.copy(alpha = 0.18f),
-                    shape = CircleShape
-                )
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -75,22 +71,35 @@ fun ScrollToTopButton(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onClick()
                     }
-                ),
-            shape = CircleShape,
-            color = palette.cardBg,
-            tonalElevation = 1.dp,
-            shadowElevation = 4.dp
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = appIcon(AppIconRole.SCROLL_TO_TOP),
-                    contentDescription = "Scroll to top",
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(size * 0.45f)
                 )
+        ) {
+            Surface(
+                modifier = Modifier
+                    .size(size)
+                    .scale(scale)
+                    .vaultTopGlow(cornerRadius = size / 2)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.dp,
+                        color = palette.textSecondary.copy(alpha = 0.18f),
+                        shape = CircleShape
+                    ),
+                shape = CircleShape,
+                color = palette.cardBg,
+                tonalElevation = 1.dp,
+                shadowElevation = 4.dp
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = appIcon(AppIconRole.SCROLL_TO_TOP),
+                        contentDescription = "Scroll to top",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(size * 0.45f)
+                    )
+                }
             }
         }
     }

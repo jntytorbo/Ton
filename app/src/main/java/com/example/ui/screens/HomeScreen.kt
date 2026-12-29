@@ -112,7 +112,7 @@ private fun sanitizeHomeKeySegment(raw: String): String {
 }
 
 @Immutable
-private data class HomeCatalogRowUiModel(
+internal data class HomeCatalogRowUiModel(
     val catalogId: String,
     val title: String,
     val subtitle: String,
@@ -236,9 +236,23 @@ fun HomeScreen(
         )
     }
 
+    val groupPornhubCatalogs = currentSettings.groupPornhubCatalogs
+    val groupXhamsterCatalogs = currentSettings.groupXhamsterCatalogs
+
+    val activePornhubCatalogues = remember(customPornhubCatalogues, deletedCatalogIds, currentSettings.disabledCatalogIds) {
+        val disabledSet = currentSettings.disabledCatalogIds.toSet()
+        customPornhubCatalogues.filter { it.id !in deletedCatalogIds && !disabledSet.contains(it.id) }
+    }
+    val activeXhamsterCatalogues = remember(customXhamsterCatalogues, deletedCatalogIds, currentSettings.disabledCatalogIds) {
+        val disabledSet = currentSettings.disabledCatalogIds.toSet()
+        customXhamsterCatalogues.filter { it.id !in deletedCatalogIds && !disabledSet.contains(it.id) }
+    }
+
     val activeCatalogIds = remember(
         currentSettings.catalogOrder,
         currentSettings.disabledCatalogIds,
+        groupPornhubCatalogs,
+        groupXhamsterCatalogs,
         allActors,
         allStudios,
         customPornhubCatalogues,
@@ -261,14 +275,28 @@ fun HomeScreen(
         if (!disabledSet.contains("SEXMEX_LATEST")) {
             baseList.add("SEXMEX_LATEST")
         }
-        for (phCat in customPornhubCatalogues) {
-            if (!disabledSet.contains(phCat.id)) {
-                baseList.add(phCat.id)
+        if (groupPornhubCatalogs && customPornhubCatalogues.isNotEmpty()) {
+            val phGroupId = com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_PORNHUB
+            if (!disabledSet.contains(phGroupId)) {
+                baseList.add(phGroupId)
+            }
+        } else {
+            for (phCat in customPornhubCatalogues) {
+                if (!disabledSet.contains(phCat.id)) {
+                    baseList.add(phCat.id)
+                }
             }
         }
-        for (xhCat in customXhamsterCatalogues) {
-            if (!disabledSet.contains(xhCat.id)) {
-                baseList.add(xhCat.id)
+        if (groupXhamsterCatalogs && customXhamsterCatalogues.isNotEmpty()) {
+            val xhGroupId = com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_XHAMSTER
+            if (!disabledSet.contains(xhGroupId)) {
+                baseList.add(xhGroupId)
+            }
+        } else {
+            for (xhCat in customXhamsterCatalogues) {
+                if (!disabledSet.contains(xhCat.id)) {
+                    baseList.add(xhCat.id)
+                }
             }
         }
         for (actor in allActors) {
@@ -377,6 +405,20 @@ fun HomeScreen(
                         previousBlueprintIsJav = blueprintById[catalogId]?.isJavRatio
                     )
                     HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = isJav)
+                }
+                catalogId == com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_PORNHUB -> {
+                    val base = resolveCatalogDisplayName(catalogId, "Pornhub", customCatalogNames)
+                    val count = activePornhubCatalogues.size
+                    val countText = if (count == 1) "1 actor" else "$count actors"
+                    val header = if (hideHomeSortLabels) base else "$base • $countText"
+                    HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = false)
+                }
+                catalogId == com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_XHAMSTER -> {
+                    val base = resolveCatalogDisplayName(catalogId, "XHamster", customCatalogNames)
+                    val count = activeXhamsterCatalogues.size
+                    val countText = if (count == 1) "1 actor" else "$count actors"
+                    val header = if (hideHomeSortLabels) base else "$base • $countText"
+                    HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = false)
                 }
                 catalogId.startsWith(PornhubScraper.CUSTOM_CATALOGUE_ID_PREFIX) -> {
                     val phCat = customPornhubById[catalogId] ?: return@mapNotNull null
@@ -591,6 +633,18 @@ fun HomeScreen(
                                 savedActorCatalogs[catalogId.removePrefix("ACTOR:")].orEmpty().isEmpty()
                             catalogId.startsWith("STUDIO:") ->
                                 savedStudioCatalogs[catalogId.removePrefix("STUDIO:")].orEmpty().isEmpty()
+                            catalogId == com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_PORNHUB -> {
+                                val hasAnyScenes = activePornhubCatalogues.any {
+                                    customPornhubCatalogScenes[it.id].orEmpty().isNotEmpty()
+                                }
+                                !hasAnyScenes && activePornhubCatalogues.any { loadingCatalogIds.contains(it.id) }
+                            }
+                            catalogId == com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_XHAMSTER -> {
+                                val hasAnyScenes = activeXhamsterCatalogues.any {
+                                    customXhamsterCatalogScenes[it.id].orEmpty().isNotEmpty()
+                                }
+                                !hasAnyScenes && activeXhamsterCatalogues.any { loadingCatalogIds.contains(it.id) }
+                            }
                             catalogId.startsWith(PornhubScraper.CUSTOM_CATALOGUE_ID_PREFIX) ->
                                 customPornhubCatalogScenes[catalogId].orEmpty().isEmpty()
                             catalogId.startsWith(XhamsterCatalogScraper.CUSTOM_CATALOGUE_ID_PREFIX) ->
@@ -631,6 +685,7 @@ fun HomeScreen(
                 state = verticalListState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .elasticOverscroll(verticalListState)
                     .testTag("home_catalog_list"),
                 contentPadding = PaddingValues(top = homeTopContentPadding, bottom = navBottomInset),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
@@ -1277,6 +1332,100 @@ private fun buildHomeCatalogRowModel(
         )
     }
 
+    catalogId == com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_PORNHUB -> {
+        val activeCats = customPornhubById.values.toList()
+        if (activeCats.isEmpty()) {
+            null
+        } else {
+            val orderedIds = activeCats.map { it.id }
+            val mergedScenes = com.example.ui.util.ProviderCatalogueGrouping.mergeLatestScenes(
+                orderedCatalogIds = orderedIds,
+                scenesByCatalogId = customPornhubCatalogScenes,
+                maxItems = 60
+            )
+            val anyLoading = activeCats.any { loadingCatalogIds.contains(it.id) }
+            val allErrored = mergedScenes.isEmpty() && !anyLoading && activeCats.all {
+                !customPornhubCatalogErrors[it.id].isNullOrBlank()
+            }
+            val countLabel = if (activeCats.size == 1) "1 actor" else "${activeCats.size} actors"
+            HomeCatalogRowUiModel(
+                catalogId = catalogId,
+                title = resolveCatalogDisplayName(catalogId, "Pornhub", customCatalogNames),
+                subtitle = if (hideHomeSortLabels) "" else countLabel,
+                separator = " • ",
+                sectionTag = "home_group_pornhub",
+                rowScrollKey = "home_row_group_pornhub",
+                isJavStash = false,
+                scenes = mergedScenes,
+                isLoading = anyLoading && mergedScenes.isEmpty(),
+                isLoadingMore = false,
+                canLoadMore = false,
+                errorMessage = if (allErrored) {
+                    activeCats.firstNotNullOfOrNull { customPornhubCatalogErrors[it.id]?.takeIf { msg -> msg.isNotBlank() } }
+                } else null,
+                onRefresh = {
+                    activeCats.forEach { cat ->
+                        viewModel.loadScenesForCustomPornhubCatalogue(cat, forceRefresh = true)
+                    }
+                },
+                onLoadMore = {},
+                onHeaderClick = {
+                    viewModel.navigateTo(
+                        ScreenState.ProviderCatalogs(com.example.ui.util.ProviderCatalogType.PORNHUB)
+                    )
+                },
+                onActorClick = { scene, perf -> viewModel.openHomeCatalogActor(scene, perf) }
+            )
+        }
+    }
+
+    catalogId == com.example.ui.util.ProviderCatalogueGrouping.GROUP_CATALOG_ID_XHAMSTER -> {
+        val activeCats = customXhamsterById.values.toList()
+        if (activeCats.isEmpty()) {
+            null
+        } else {
+            val orderedIds = activeCats.map { it.id }
+            val mergedScenes = com.example.ui.util.ProviderCatalogueGrouping.mergeLatestScenes(
+                orderedCatalogIds = orderedIds,
+                scenesByCatalogId = customXhamsterCatalogScenes,
+                maxItems = 60
+            )
+            val anyLoading = activeCats.any { loadingCatalogIds.contains(it.id) }
+            val allErrored = mergedScenes.isEmpty() && !anyLoading && activeCats.all {
+                !customXhamsterCatalogErrors[it.id].isNullOrBlank()
+            }
+            val countLabel = if (activeCats.size == 1) "1 actor" else "${activeCats.size} actors"
+            HomeCatalogRowUiModel(
+                catalogId = catalogId,
+                title = resolveCatalogDisplayName(catalogId, "XHamster", customCatalogNames),
+                subtitle = if (hideHomeSortLabels) "" else countLabel,
+                separator = " • ",
+                sectionTag = "home_group_xhamster",
+                rowScrollKey = "home_row_group_xhamster",
+                isJavStash = false,
+                scenes = mergedScenes,
+                isLoading = anyLoading && mergedScenes.isEmpty(),
+                isLoadingMore = false,
+                canLoadMore = false,
+                errorMessage = if (allErrored) {
+                    activeCats.firstNotNullOfOrNull { customXhamsterCatalogErrors[it.id]?.takeIf { msg -> msg.isNotBlank() } }
+                } else null,
+                onRefresh = {
+                    activeCats.forEach { cat ->
+                        viewModel.loadScenesForCustomXhamsterCatalogue(cat, forceRefresh = true)
+                    }
+                },
+                onLoadMore = {},
+                onHeaderClick = {
+                    viewModel.navigateTo(
+                        ScreenState.ProviderCatalogs(com.example.ui.util.ProviderCatalogType.XHAMSTER)
+                    )
+                },
+                onActorClick = { scene, perf -> viewModel.openHomeCatalogActor(scene, perf) }
+            )
+        }
+    }
+
     catalogId.startsWith(PornhubScraper.CUSTOM_CATALOGUE_ID_PREFIX) -> {
         val phCat = customPornhubById[catalogId] ?: return null
         val phScenes = customPornhubCatalogScenes[phCat.id].orEmpty()
@@ -1327,7 +1476,7 @@ private fun buildHomeCatalogRowModel(
 }
 
 @Composable
-private fun HomeCatalogCarouselSection(
+internal fun HomeCatalogCarouselSection(
     model: HomeCatalogRowUiModel,
     rowIndex: Int,
     cardWidth: Dp,

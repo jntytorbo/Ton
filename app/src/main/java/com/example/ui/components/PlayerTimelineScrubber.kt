@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import com.example.ui.theme.LocalAccentColor
+import kotlin.math.abs
 
 fun formatPlayerDuration(millis: Long): String {
     val totalSeconds = (millis / 1000).coerceAtLeast(0)
@@ -50,6 +52,12 @@ fun PlayerTimelineScrubber(
     var lastSeekReleaseTime by remember { mutableLongStateOf(0L) }
     var lastSeekReleaseFraction by remember { mutableFloatStateOf(0f) }
 
+    val currentDuration by rememberUpdatedState(duration)
+    val currentIsFullscreen by rememberUpdatedState(isFullscreen)
+    val currentOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
+    val currentOnSeekLive by rememberUpdatedState(onSeekLive)
+    val currentOnSeekFinal by rememberUpdatedState(onSeekFinal)
+
     val isSettling = !isScrubbing && (System.currentTimeMillis() - lastSeekReleaseTime < 450L)
     val effectiveFraction = if (isScrubbing) {
         scrubProgress
@@ -64,57 +72,96 @@ fun PlayerTimelineScrubber(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (isFullscreen) 24.dp else 20.dp)
+            .minimumInteractiveComponentSize()
+            .height(if (isFullscreen) 28.dp else 24.dp)
             .onSizeChanged { scrubberWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(duration) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+            .pointerInput(Unit) {
+                val touchSlopPx = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed) return@awaitEachGesture
+
+                    val pointerId = down.id
+                    val startPos = down.position
+                    var scrubbingActive = currentIsFullscreen
+                    var verticalScrollRejected = false
+                    var releasedNormally = false
+
+                    if (scrubbingActive) {
                         down.consume()
                         isScrubbing = true
-                        onScrubbingChanged(true)
+                        currentOnScrubbingChanged(true)
                         scrubProgress = (down.position.x / scrubberWidthPx).coerceIn(0f, 1f)
-                        if (duration > 0 && duration != C.TIME_UNSET) {
-                            val initialTarget = (scrubProgress * duration).toLong().coerceIn(0L, duration)
-                            onSeekLive(initialTarget)
+                        val dur = currentDuration
+                        if (dur > 0 && dur != C.TIME_UNSET) {
+                            val initialTarget = (scrubProgress * dur).toLong().coerceIn(0L, dur)
+                            currentOnSeekLive(initialTarget)
                         }
+                    }
 
-                        val pointerId = down.id
-                        var releasedNormally = false
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                change.consume()
-                                if (change.pressed) {
-                                    scrubProgress = (change.position.x / scrubberWidthPx).coerceIn(0f, 1f)
-                                    if (duration > 0 && duration != C.TIME_UNSET) {
-                                        val liveTarget = (scrubProgress * duration).toLong().coerceIn(0L, duration)
-                                        onSeekLive(liveTarget)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+
+                            if (change.pressed) {
+                                if (!scrubbingActive && !verticalScrollRejected) {
+                                    val dx = abs(change.position.x - startPos.x)
+                                    val dy = abs(change.position.y - startPos.y)
+                                    if (dy > touchSlopPx && dy > dx * 1.15f) {
+                                        verticalScrollRejected = true
+                                        break
+                                    } else if (dx > touchSlopPx) {
+                                        scrubbingActive = true
+                                        isScrubbing = true
+                                        currentOnScrubbingChanged(true)
                                     }
-                                } else {
-                                    releasedNormally = true
+                                }
+                                if (scrubbingActive) {
+                                    change.consume()
+                                    scrubProgress = (change.position.x / scrubberWidthPx).coerceIn(0f, 1f)
+                                    val dur = currentDuration
+                                    if (dur > 0 && dur != C.TIME_UNSET) {
+                                        val liveTarget = (scrubProgress * dur).toLong().coerceIn(0L, dur)
+                                        currentOnSeekLive(liveTarget)
+                                    }
+                                }
+                            } else {
+                                releasedNormally = true
+                                if (!verticalScrollRejected) {
+                                    val finalFraction = if (scrubbingActive) {
+                                        scrubProgress
+                                    } else {
+                                        (change.position.x / scrubberWidthPx).coerceIn(0f, 1f)
+                                    }
+                                    if (!scrubbingActive) {
+                                        currentOnScrubbingChanged(true)
+                                    }
+                                    scrubProgress = finalFraction
                                     lastSeekReleaseTime = System.currentTimeMillis()
-                                    lastSeekReleaseFraction = scrubProgress
-                                    if (duration > 0 && duration != C.TIME_UNSET) {
-                                        val finalTarget = (scrubProgress * duration).toLong().coerceIn(0L, duration)
-                                        onSeekFinal(finalTarget)
+                                    lastSeekReleaseFraction = finalFraction
+                                    val dur = currentDuration
+                                    if (dur > 0 && dur != C.TIME_UNSET) {
+                                        val finalTarget = (finalFraction * dur).toLong().coerceIn(0L, dur)
+                                        currentOnSeekFinal(finalTarget)
                                     }
                                     isScrubbing = false
-                                    onScrubbingChanged(false)
-                                    break
+                                    currentOnScrubbingChanged(false)
                                 }
+                                break
                             }
-                        } finally {
-                            if (!releasedNormally) {
-                                isScrubbing = false
-                                onScrubbingChanged(false)
-                            }
+                        }
+                    } finally {
+                        if (!releasedNormally && scrubbingActive) {
+                            isScrubbing = false
+                            currentOnScrubbingChanged(false)
                         }
                     }
                 }
-                .testTag(if (isFullscreen) "video_seekbar" else "video_seekbar_inline"),
-            contentAlignment = Alignment.CenterStart
-        ) {
+            }
+            .testTag(if (isFullscreen) "video_seekbar" else "video_seekbar_inline"),
+        contentAlignment = Alignment.CenterStart
+    ) {
             val trackHeight = if (isScrubbing) 8.dp else 6.dp
 
             // Background Track

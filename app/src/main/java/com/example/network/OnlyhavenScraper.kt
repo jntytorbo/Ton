@@ -30,7 +30,10 @@ data class OnlyhavenCreator(
     val imageCount: Int = 0,
     val favoritedCount: Int = 0,
     val savedAt: Long = System.currentTimeMillis(),
-    val gender: String = ""
+    val gender: String = "",
+    val avatarPosX: Float = 50f,
+    val avatarPosY: Float = 50f,
+    val avatarZoom: Float = 1.0f
 )
 
 data class OnlyhavenMediaItem(

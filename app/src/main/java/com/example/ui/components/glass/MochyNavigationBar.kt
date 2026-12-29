@@ -252,48 +252,78 @@ private fun Modifier.mochyNavPillGesture(
 ): Modifier = pointerInput(pill, tabCount, haptic) {
     if (tabCount == 0) return@pointerInput
     coroutineScope {
+        var activeMoveJob: kotlinx.coroutines.Job? = null
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val slot = size.width.toFloat() / tabCount
             fun tabAt(x: Float) = (x / slot - 0.5f).coerceIn(0f, tabCount - 1f)
+            val touchSlopPx = viewConfiguration.touchSlop
+            val startX = down.position.x
+            val startY = down.position.y
             launch { mochySmoothFrames { pill.lift.animateTo(1f, MochyPillRise) } }
-            launch { pill.moveTo(tabAt(down.position.x)) }
+
             var dragging = false
-            var travel = 0f
-            var x = down.position.x
+            var verticalCancelled = false
+            var x = startX
+            var y = startY
             var hoveredTab = tabAt(x).roundToInt()
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) break
-                travel += change.positionChange().x
-                x = change.position.x
-                if (!dragging && abs(travel) > viewConfiguration.touchSlop) {
-                    dragging = true
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                if (dragging) {
-                    change.consume()
-                    val pos = tabAt(x)
-                    val over = pos.roundToInt()
-                    if (over != hoveredTab) {
-                        hoveredTab = over
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    x = change.position.x
+                    y = change.position.y
+                    val absDx = abs(x - startX)
+                    val absDy = abs(y - startY)
+                    if (!dragging && !verticalCancelled) {
+                        if (absDx > touchSlopPx && absDx >= absDy) {
+                            dragging = true
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        } else if (absDy > touchSlopPx * 1.4f && absDy > absDx * 1.3f) {
+                            verticalCancelled = true
+                        }
                     }
-                    launch { pill.moveTo(pos) }
+                    if (dragging) {
+                        change.consume()
+                        val pos = tabAt(x)
+                        val over = pos.roundToInt()
+                        if (over != hoveredTab) {
+                            hoveredTab = over
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        activeMoveJob?.cancel()
+                        activeMoveJob = launch { pill.moveTo(pos) }
+                    }
                 }
+            } finally {
+                launch { mochySmoothFrames { pill.lift.animateTo(0f, MochyPillSettle) } }
             }
-            launch { mochySmoothFrames { pill.lift.animateTo(0f, MochyPillSettle) } }
-            val target = tabAt(x).roundToInt()
-            launch { pill.moveTo(target.toFloat()) }
+
             if (dragging) {
+                val target = tabAt(x).roundToInt()
+                activeMoveJob?.cancel()
+                activeMoveJob = launch { pill.moveTo(target.toFloat()) }
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onPick(target)
             } else {
-                launch {
-                    delay(MochyTapSettleMs)
-                    val lit = selectedIndex()
-                    if (lit >= 0 && lit != target) pill.moveTo(lit.toFloat())
+                val stayedInBar = !verticalCancelled &&
+                    x in 0f..size.width.toFloat() &&
+                    y in (-touchSlopPx)..(size.height.toFloat() + touchSlopPx)
+                val lit = selectedIndex()
+                if (!stayedInBar && lit >= 0) {
+                    activeMoveJob?.cancel()
+                    activeMoveJob = launch { pill.moveTo(lit.toFloat()) }
+                } else if (stayedInBar) {
+                    val target = tabAt(x).roundToInt()
+                    activeMoveJob?.cancel()
+                    activeMoveJob = launch {
+                        pill.moveTo(target.toFloat())
+                        delay(MochyTapSettleMs)
+                        val latestLit = selectedIndex()
+                        if (latestLit >= 0 && latestLit != target) pill.moveTo(latestLit.toFloat())
+                    }
                 }
             }
         }
@@ -325,26 +355,24 @@ private fun Modifier.mochyPress3D(
 
     this
         .pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val down = awaitPointerEvent(PointerEventPass.Initial)
-                        .changes.firstOrNull { it.pressed } ?: continue
-
-                    val bounds = this.size
-                    if (bounds.width > 0 && bounds.height > 0) {
-                        val p = down.position
-                        normalized = Offset(
-                            x = ((p.x / bounds.width) * 2f - 1f).coerceIn(-1f, 1f),
-                            y = ((p.y / bounds.height) * 2f - 1f).coerceIn(-1f, 1f),
-                        )
-                        size = bounds
-                    }
-                    scope.launch { press.animateTo(1f, MochyTiltSpring) }
-
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val bounds = this.size
+                if (bounds.width > 0 && bounds.height > 0) {
+                    val p = down.position
+                    normalized = Offset(
+                        x = ((p.x / bounds.width) * 2f - 1f).coerceIn(-1f, 1f),
+                        y = ((p.y / bounds.height) * 2f - 1f).coerceIn(-1f, 1f),
+                    )
+                    size = bounds
+                }
+                scope.launch { press.animateTo(1f, MochyTiltSpring) }
+                try {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.none { it.pressed }) break
                     }
+                } finally {
                     scope.launch { press.animateTo(0f, MochyTiltSpring) }
                 }
             }

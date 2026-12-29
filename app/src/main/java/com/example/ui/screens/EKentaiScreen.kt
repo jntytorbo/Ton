@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +57,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -620,25 +622,33 @@ fun EKentaiScreen(
                         val resetInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .height(30.dp)
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .pressSpring(interactionSource = resetInteraction, pressedScale = 0.94f)
                                 .clip(CircleShape)
-                                .background(settingsColors.buttonContainer)
                                 .clickable(
                                     interactionSource = resetInteraction,
                                     indication = androidx.compose.foundation.LocalIndication.current,
                                     role = Role.Button
                                 ) { viewModel.resetEKentaiFilters() }
-                                .padding(horizontal = 12.dp)
                                 .testTag("ekentai_reset_filters_pill"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "Reset",
-                                color = palette.textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clip(CircleShape)
+                                    .background(settingsColors.buttonContainer)
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    color = palette.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -1159,9 +1169,11 @@ private fun EKentaiActiveFilterTag(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    Row(
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .height(30.dp)
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .pressSpring(interactionSource = interactionSource, pressedScale = 0.94f)
             .animateContentSize(
                 animationSpec = spring(
@@ -1170,24 +1182,30 @@ private fun EKentaiActiveFilterTag(
                 )
             )
             .clip(CircleShape)
-            .background(accent.copy(alpha = 0.16f))
-            .border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.foundation.LocalIndication.current,
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = text,
-            color = accent,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
+        Row(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f))
+                .border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = text,
+                color = accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1406,7 +1424,7 @@ private fun EKentaiFilterBottomSheet(
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 EKentaiCategory.entries.forEach { cat ->
                     val selected = selectedCats.contains(cat)
@@ -1415,22 +1433,30 @@ private fun EKentaiFilterBottomSheet(
                     val fg = if (selected) Color.White else settingsColors.textSecondary
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(bg)
                             .clickable(role = Role.Button) {
                                 selectedCats = if (selected) selectedCats - cat else selectedCats + cat
                             }
-                            .padding(horizontal = 12.dp)
                             .testTag("ekentai_filter_cat_${cat.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = cat.displayName,
-                            color = fg,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(bg)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = cat.displayName,
+                                color = fg,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
@@ -1439,26 +1465,34 @@ private fun EKentaiFilterBottomSheet(
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf(0, 2, 3, 4, 5).forEach { stars ->
                     val selected = minRating == stars
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(if (selected) accent else settingsColors.buttonContainer)
                             .clickable(role = Role.Button) { minRating = stars }
-                            .padding(horizontal = 14.dp)
                             .testTag("ekentai_filter_rating_$stars"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (stars == 0) "Any" else "$stars★+",
-                            color = if (selected) Color.White else settingsColors.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) accent else settingsColors.buttonContainer)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (stars == 0) "Any" else "$stars★+",
+                                color = if (selected) Color.White else settingsColors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }

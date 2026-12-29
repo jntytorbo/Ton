@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -710,20 +712,28 @@ internal fun DirectoryEmptyStateCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .height(46.dp)
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
-                        .background(if (usePrimaryCta) colors.primaryButtonBg else colors.buttonContainer)
                         .clickable(role = Role.Button, onClick = onActionClick)
-                        .padding(horizontal = 24.dp)
                         .then(if (actionTestTag != null) Modifier.testTag(actionTestTag) else Modifier)
                 ) {
-                    Text(
-                        text = actionLabel,
-                        color = if (usePrimaryCta) colors.primaryButtonText else accent,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(if (usePrimaryCta) colors.primaryButtonBg else colors.buttonContainer)
+                            .padding(horizontal = 24.dp)
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            color = if (usePrimaryCta) colors.primaryButtonText else accent,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

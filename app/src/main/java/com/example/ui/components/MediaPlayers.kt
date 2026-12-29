@@ -685,13 +685,17 @@ fun CoreMediaPlayer(
         val currentDuration by rememberUpdatedState(duration)
         val currentExoPlayer by rememberUpdatedState(activeExoPlayer)
         val currentSphericalView by rememberUpdatedState(sphericalViewRef)
+        val currentIsScrubbing by rememberUpdatedState(isScrubbing)
+        val doubleTapDistPx = remember(density) { with(density) { 48.dp.toPx() } }
         var vrSingleTapJob by remember { mutableStateOf<Job?>(null) }
         var lastVrTapTime by remember { mutableLongStateOf(0L) }
-        var lastVrTapX by remember { mutableFloatStateOf(0f) }
+        var lastVrTapPos by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
         Modifier.pointerInput(Unit) {
+            val touchSlopPx = viewConfiguration.touchSlop
+            val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(180L, 300L)
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (down.isConsumed || isScrubbing || down.position.y <= currentTopSafeZonePx) return@awaitEachGesture
+                if (down.isConsumed || currentIsScrubbing || down.position.y <= currentTopSafeZonePx) return@awaitEachGesture
                 val startPos = down.position
                 var lastPos = startPos
                 val startTime = System.currentTimeMillis()
@@ -703,7 +707,7 @@ fun CoreMediaPlayer(
                     if (change.pressed) {
                         val currentPointerPos = change.position
                         val dist = (currentPointerPos - startPos).getDistance()
-                        if (dist > 10f) {
+                        if (dist > touchSlopPx) {
                             hasDragged = true
                             val dx = currentPointerPos.x - lastPos.x
                             val dy = currentPointerPos.y - lastPos.y
@@ -719,9 +723,10 @@ fun CoreMediaPlayer(
                     } else {
                         val elapsed = System.currentTimeMillis() - startTime
                         val dist = (change.position - startPos).getDistance()
-                        if (!hasDragged && dist < 16f && elapsed < 350L) {
+                        if (!hasDragged && dist <= touchSlopPx && elapsed < 350L) {
                             val now = System.currentTimeMillis()
-                            val isDoubleTap = (now - lastVrTapTime < 320L) && (kotlin.math.abs(startPos.x - lastVrTapX) < 140f)
+                            val isDoubleTap = (now - lastVrTapTime < doubleTapTimeoutMs) &&
+                                ((change.position - lastVrTapPos).getDistance() < doubleTapDistPx)
                             if (isDoubleTap && startPos.x < size.width * 0.25f) {
                                 vrSingleTapJob?.cancel()
                                 vrSingleTapJob = null
@@ -754,12 +759,22 @@ fun CoreMediaPlayer(
                                 }
                                 lastSeekTime = now
                                 lastVrTapTime = 0L
+                            } else if (isDoubleTap) {
+                                vrSingleTapJob?.cancel()
+                                vrSingleTapJob = null
+                                lastVrTapTime = 0L
+                                val player = currentExoPlayer
+                                if (player.isPlaying) {
+                                    player.pause()
+                                } else {
+                                    player.play()
+                                }
                             } else {
                                 lastVrTapTime = now
-                                lastVrTapX = startPos.x
+                                lastVrTapPos = change.position
                                 vrSingleTapJob?.cancel()
                                 vrSingleTapJob = coroutineScope.launch {
-                                    delay(280)
+                                    delay(doubleTapTimeoutMs)
                                     showControls = !showControls
                                 }
                             }

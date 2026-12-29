@@ -548,16 +548,32 @@ fun RadialArcNavigation(
                                         outerAngleStepDeg,
                                         anchorXPx,
                                         containerHeightPx,
-                                        dragThresholdRadiusPx
+                                        dragThresholdRadiusPx,
+                                        outerArcRadiusPx,
+                                        outerBandWidthPx
                                     ) {
+                                        val outerMaxRadiusPx = outerArcRadiusPx + outerBandWidthPx * 0.75f
+                                        var dragActiveInOuterRibbon = false
                                         detectDragGestures(
-                                            onDragStart = {
+                                            onDragStart = { startOffset ->
+                                                val anchorYPx = containerHeightPx -
+                                                    with(density) { TriggerBottomPaddingDp.dp.toPx() } -
+                                                    triggerRadiusPx
+                                                val startDist = hypot(
+                                                    (startOffset.x - anchorXPx).toDouble(),
+                                                    (startOffset.y - anchorYPx).toDouble()
+                                                ).toFloat()
+                                                dragActiveInOuterRibbon = maxScrollDeg > 0f &&
+                                                    startDist in dragThresholdRadiusPx..outerMaxRadiusPx
                                                 angularVelocityDegPerSec = 0f
                                                 lastDragTimeNanos = System.nanoTime()
-                                                activeFlingJob?.cancel()
-                                                activeFlingJob = null
+                                                if (dragActiveInOuterRibbon) {
+                                                    activeFlingJob?.cancel()
+                                                    activeFlingJob = null
+                                                }
                                             },
                                             onDrag = { change, dragAmount ->
+                                                if (!dragActiveInOuterRibbon) return@detectDragGestures
                                                 val anchorYPx = containerHeightPx -
                                                     with(density) { TriggerBottomPaddingDp.dp.toPx() } -
                                                     triggerRadiusPx
@@ -568,7 +584,7 @@ fun RadialArcNavigation(
                                                     (curr.y - anchorYPx).toDouble()
                                                 ).toFloat()
 
-                                                if (maxScrollDeg > 0f && distFromAnchor > dragThresholdRadiusPx) {
+                                                if (maxScrollDeg > 0f && distFromAnchor in dragThresholdRadiusPx..outerMaxRadiusPx) {
                                                     change.consume()
                                                     val prevAngle = atan2(prev.y - anchorYPx, prev.x - anchorXPx)
                                                     val currAngle = atan2(curr.y - anchorYPx, curr.x - anchorXPx)
@@ -1170,20 +1186,21 @@ private fun RadialArcItemButton(
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         Column(
-            modifier = modifier.widthIn(min = slotWidth, max = slotWidth),
+            modifier = modifier
+                .widthIn(min = slotWidth, max = slotWidth)
+                .minimumInteractiveComponentSize()
+                .clickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+                .testTag("radial_nav_item_${item.id}"),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clickable(
-                        enabled = enabled,
-                        role = Role.Button,
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick
-                    )
-                    .testTag("radial_nav_item_${item.id}"),
+                modifier = Modifier.minimumInteractiveComponentSize(),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -1275,7 +1292,7 @@ private fun RadialArcItemButton(
 
             Spacer(modifier = Modifier.height(labelGap))
 
-            // Quiet clickable label forwards taps to the same action while keeping ripple inside the circle only
+            // Label participates in parent Column's unified 48dp+ clickable target while keeping ripple inside circle
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -1287,13 +1304,7 @@ private fun RadialArcItemButton(
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onClick
-                )
+                textAlign = TextAlign.Center
             )
         }
     }

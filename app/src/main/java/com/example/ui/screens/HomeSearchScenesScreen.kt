@@ -288,6 +288,7 @@ fun HomeSearchScenesScreen(
                         columns = GridCells.Fixed(gridColumns),
                         modifier = Modifier
                             .fillMaxSize()
+                            .elasticOverscroll(gridState)
                             .testTag("home_search_scenes_grid"),
                         contentPadding = PaddingValues(
                             start = 14.dp,

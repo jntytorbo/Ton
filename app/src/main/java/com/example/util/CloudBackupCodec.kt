@@ -5,6 +5,8 @@ import com.example.data.local.entity.ActorEntity
 import com.example.data.local.entity.LinkEntity
 import com.example.data.local.entity.SettingsEntity
 import com.example.data.local.entity.StudioEntity
+import com.example.data.util.WatchProgressEntry
+import com.example.data.util.WatchProgressPolicy
 import com.example.network.CustomPornhubCatalogue
 import com.example.network.CustomXhamsterCatalogue
 import com.example.network.KanimeSavedItem
@@ -60,6 +62,7 @@ data class VaultUiPreferences(
     val cardStatusBadgesUseAccent: Boolean = false,
     val sceneDetailsStageCards: Boolean = false,
     val sceneDetailsDominantSource: String = "poster",
+    val sceneDetailsDominantPlayButton: Boolean = true,
     val sceneDetailsKeepCardPlaying: Boolean = false,
     val sceneDetailsHidePlayButton: Boolean = false,
     val sceneDetailsTrailerCapture: Boolean = false,
@@ -132,7 +135,8 @@ data class DecodedBackupData(
     val settings: SettingsEntity? = null,
     val uiPrefs: VaultUiPreferences? = null,
     val historyClearedAtMs: Long = 0L,
-    val historyDeletedIds: Map<String, Long> = emptyMap()
+    val historyDeletedIds: Map<String, Long> = emptyMap(),
+    val watchProgress: Map<String, WatchProgressEntry> = emptyMap()
 ) {
     val totalItemCount: Int
         get() = links.size +
@@ -727,7 +731,8 @@ object CloudBackupCodec {
         savedKanimeItems: List<KanimeSavedItem>,
         uiPrefs: VaultUiPreferences?,
         historyClearedAtMs: Long = 0L,
-        historyDeletedIds: Map<String, Long> = emptyMap()
+        historyDeletedIds: Map<String, Long> = emptyMap(),
+        watchProgress: Map<String, WatchProgressEntry> = emptyMap()
     ): Triple<String, ByteArray, Pair<Int, Int>> {
         var strippedImages = 0
         val onStrip: () -> Unit = { strippedImages++ }
@@ -1195,6 +1200,9 @@ object CloudBackupCodec {
                 if (c.favoritedCount > 0) obj.put("fc", c.favoritedCount)
                 if (c.savedAt > 0L) obj.put("sa", c.savedAt)
                 if (c.gender.isNotBlank()) obj.put("g", c.gender)
+                if (abs(c.avatarPosX - 50f) > 0.1f) obj.put("apx", c.avatarPosX.toDouble())
+                if (abs(c.avatarPosY - 50f) > 0.1f) obj.put("apy", c.avatarPosY.toDouble())
+                if (abs(c.avatarZoom - 1.0f) > 0.01f) obj.put("apz", c.avatarZoom.toDouble())
                 arr.put(obj)
             }
             return arr
@@ -1489,6 +1497,8 @@ object CloudBackupCodec {
             val normalizedHeroStyle = com.example.data.local.entity.HeroDisplayStyle.fromId(settings.heroDisplayStyle).id
             if (normalizedHeroStyle != def.heroDisplayStyle) stObj.put("hds", normalizedHeroStyle)
             if (settings.heroCatalogIds.isNotEmpty()) stObj.put("hci", JSONArray(settings.heroCatalogIds))
+            if (settings.groupPornhubCatalogs != def.groupPornhubCatalogs) stObj.put("gph", settings.groupPornhubCatalogs)
+            if (settings.groupXhamsterCatalogs != def.groupXhamsterCatalogs) stObj.put("gxh", settings.groupXhamsterCatalogs)
             if (settings.betaTestPrivacy != def.betaTestPrivacy) stObj.put("bp", settings.betaTestPrivacy)
             if (settings.torboxApiKey.isNotBlank() && settings.torboxApiKey != def.torboxApiKey) stObj.put("tk", settings.torboxApiKey)
             if (settings.realDebridApiKey.isNotBlank() && settings.realDebridApiKey != def.realDebridApiKey) stObj.put("rk", settings.realDebridApiKey)
@@ -1608,6 +1618,7 @@ object CloudBackupCodec {
             if (uiPrefs.sceneDetailsStageCards != defUi.sceneDetailsStageCards) upfObj.put("sds", uiPrefs.sceneDetailsStageCards)
             val cleanDomSource = uiPrefs.sceneDetailsDominantSource.trim().lowercase(Locale.US)
             if (cleanDomSource.isNotEmpty() && cleanDomSource != defUi.sceneDetailsDominantSource) upfObj.put("sdc", cleanDomSource)
+            if (uiPrefs.sceneDetailsDominantPlayButton != defUi.sceneDetailsDominantPlayButton) upfObj.put("sdpb", uiPrefs.sceneDetailsDominantPlayButton)
             if (uiPrefs.sceneDetailsKeepCardPlaying != defUi.sceneDetailsKeepCardPlaying) upfObj.put("sdk", uiPrefs.sceneDetailsKeepCardPlaying)
             if (uiPrefs.sceneDetailsHidePlayButton != defUi.sceneDetailsHidePlayButton) upfObj.put("sdh", uiPrefs.sceneDetailsHidePlayButton)
             if (uiPrefs.sceneDetailsTrailerCapture != defUi.sceneDetailsTrailerCapture) upfObj.put("sdt", uiPrefs.sceneDetailsTrailerCapture)
@@ -1656,6 +1667,66 @@ object CloudBackupCodec {
             }
         }
 
+        val cleanDeletedIds = if (historyDeletedIds.isNotEmpty()) {
+            historyDeletedIds.entries.associate { (k, v) ->
+                k.trim().lowercase(Locale.US) to v
+            }
+        } else {
+            emptyMap()
+        }
+        val filteredWatchProgress = if (watchProgress.isNotEmpty()) {
+            val deduped = LinkedHashMap<String, WatchProgressEntry>()
+            for ((rawKey, entry) in watchProgress) {
+                val key = WatchProgressPolicy.normalizeSceneKey(rawKey)
+                if (key.isEmpty() || !WatchProgressPolicy.shouldRecord(entry.positionMs, entry.durationMs)) continue
+                val deletedAt = cleanDeletedIds[key] ?: 0L
+                if (entry.updatedAtMs > 0L && (entry.updatedAtMs <= historyClearedAtMs || entry.updatedAtMs <= deletedAt)) {
+                    continue
+                }
+                val existing = deduped[key]
+                if (existing == null ||
+                    entry.updatedAtMs > existing.updatedAtMs ||
+                    (entry.updatedAtMs == existing.updatedAtMs && entry.positionMs > existing.positionMs)
+                ) {
+                    deduped[key] = entry.copy(
+                        positionMs = entry.positionMs.coerceIn(0L, entry.durationMs)
+                    )
+                }
+            }
+            deduped.entries
+                .sortedByDescending { it.value.updatedAtMs }
+                .take(WatchProgressPolicy.MAX_ENTRIES)
+                .sortedBy { it.key }
+        } else {
+            emptyList()
+        }
+        if (filteredWatchProgress.isNotEmpty()) {
+            val baseUpdatedSec = filteredWatchProgress
+                .mapNotNull { (_, e) -> (e.updatedAtMs / 1000L).takeIf { it > 0L } }
+                .minOrNull() ?: 0L
+            if (baseUpdatedSec > 0L) {
+                compactRoot.put("wpb", baseUpdatedSec)
+            }
+            val wpObj = JSONObject()
+            for ((key, entry) in filteredWatchProgress) {
+                val posSec = (entry.positionMs / 1000L).coerceAtLeast(1L)
+                val durSec = (entry.durationMs / 1000L).coerceAtLeast(posSec)
+                val deltaSec = if (baseUpdatedSec > 0L && entry.updatedAtMs > 0L) {
+                    ((entry.updatedAtMs / 1000L) - baseUpdatedSec).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val tuple = JSONArray().put(posSec).put(durSec)
+                if (deltaSec > 0L) {
+                    tuple.put(deltaSec)
+                }
+                wpObj.put(key, tuple)
+            }
+            if (wpObj.length() > 0) {
+                compactRoot.put("wp", wpObj)
+            }
+        }
+
         val minifiedJson = compactRoot.toString()
         val minifiedBytes = minifiedJson.toByteArray(Charsets.UTF_8)
         val prettyOverheadEstimate = (minifiedBytes.size * 1.65).toInt() +
@@ -1663,7 +1734,8 @@ object CloudBackupCodec {
             (savedCatalogScenes.size * 160) +
             ((savedOnlyhavenCreators.size + savedPawchiveCreators.size) * 130) +
             ((savedOnlyhavenPosts.size + savedPawchivePosts.size) * 180) +
-            (savedKanimeItems.size * 110)
+            (savedKanimeItems.size * 110) +
+            (filteredWatchProgress.size * 55)
         return Triple(minifiedJson, minifiedBytes, strippedImages to prettyOverheadEstimate)
     }
 
@@ -1683,7 +1755,8 @@ object CloudBackupCodec {
         savedKanimeItems: List<KanimeSavedItem> = emptyList(),
         uiPrefs: VaultUiPreferences? = null,
         historyClearedAtMs: Long = 0L,
-        historyDeletedIds: Map<String, Long> = emptyMap()
+        historyDeletedIds: Map<String, Long> = emptyMap(),
+        watchProgress: Map<String, WatchProgressEntry> = emptyMap()
     ): BackupEncodingResult {
         val (minifiedJson, minifiedBytes, stats) = buildCompactRootAndMetadata(
             links = links,
@@ -1700,7 +1773,8 @@ object CloudBackupCodec {
             savedKanimeItems = savedKanimeItems,
             uiPrefs = uiPrefs,
             historyClearedAtMs = historyClearedAtMs,
-            historyDeletedIds = historyDeletedIds
+            historyDeletedIds = historyDeletedIds,
+            watchProgress = watchProgress
         )
         val (strippedImages, prettyOverheadEstimate) = stats
         val contentHash = sha256Hex(minifiedBytes).take(32)
@@ -1784,7 +1858,8 @@ object CloudBackupCodec {
         savedKanimeItems: List<KanimeSavedItem> = emptyList(),
         uiPrefs: VaultUiPreferences? = null,
         historyClearedAtMs: Long = 0L,
-        historyDeletedIds: Map<String, Long> = emptyMap()
+        historyDeletedIds: Map<String, Long> = emptyMap(),
+        watchProgress: Map<String, WatchProgressEntry> = emptyMap()
     ): BackupBinaryEncodingResult {
         val (minifiedJson, minifiedBytes, stats) = buildCompactRootAndMetadata(
             links = links,
@@ -1801,7 +1876,8 @@ object CloudBackupCodec {
             savedKanimeItems = savedKanimeItems,
             uiPrefs = uiPrefs,
             historyClearedAtMs = historyClearedAtMs,
-            historyDeletedIds = historyDeletedIds
+            historyDeletedIds = historyDeletedIds,
+            watchProgress = watchProgress
         )
         val (strippedImages, prettyOverheadEstimate) = stats
         val contentHash = sha256Hex(minifiedBytes).take(32)
@@ -2367,7 +2443,10 @@ object CloudBackupCodec {
                         imageCount = obj.optInt("ic", 0),
                         favoritedCount = obj.optInt("fc", 0),
                         savedAt = obj.optLong("sa", fallbackBaseTime - i * 1000L),
-                        gender = obj.optString("g", "")
+                        gender = obj.optString("g", ""),
+                        avatarPosX = sanitizeFramingFloat(obj.optDouble("apx", 50.0).toFloat(), 50f, 0f, 100f),
+                        avatarPosY = sanitizeFramingFloat(obj.optDouble("apy", 50.0).toFloat(), 50f, 0f, 100f),
+                        avatarZoom = sanitizeFramingFloat(obj.optDouble("apz", 1.0).toFloat(), 1.0f, 1.0f, 3.0f)
                     )
                 )
             }
@@ -2603,6 +2682,8 @@ object CloudBackupCodec {
                 } else {
                     base.heroDisplayStyle
                 },
+                groupPornhubCatalogs = if (stObj.has("gph")) stObj.optBoolean("gph", base.groupPornhubCatalogs) else base.groupPornhubCatalogs,
+                groupXhamsterCatalogs = if (stObj.has("gxh")) stObj.optBoolean("gxh", base.groupXhamsterCatalogs) else base.groupXhamsterCatalogs,
                 heroCatalogIds = if (stObj.has("hci")) readStringList(stObj.optJSONArray("hci")) else base.heroCatalogIds,
                 betaTestPrivacy = if (stObj.has("bp")) stObj.optBoolean("bp", base.betaTestPrivacy) else base.betaTestPrivacy,
                 torboxApiKey = stObj.optString("tk", base.torboxApiKey).ifBlank { base.torboxApiKey },
@@ -2719,6 +2800,7 @@ object CloudBackupCodec {
                 cardStatusBadgesUseAccent = upfObj.optBoolean("cba", defUi.cardStatusBadgesUseAccent),
                 sceneDetailsStageCards = upfObj.optBoolean("sds", defUi.sceneDetailsStageCards),
                 sceneDetailsDominantSource = upfObj.optString("sdc", defUi.sceneDetailsDominantSource).trim().lowercase(Locale.US).ifBlank { defUi.sceneDetailsDominantSource },
+                sceneDetailsDominantPlayButton = upfObj.optBoolean("sdpb", defUi.sceneDetailsDominantPlayButton),
                 sceneDetailsKeepCardPlaying = upfObj.optBoolean("sdk", defUi.sceneDetailsKeepCardPlaying),
                 sceneDetailsHidePlayButton = upfObj.optBoolean("sdh", defUi.sceneDetailsHidePlayButton),
                 sceneDetailsTrailerCapture = upfObj.optBoolean("sdt", defUi.sceneDetailsTrailerCapture),
@@ -2750,6 +2832,48 @@ object CloudBackupCodec {
             }
         }
 
+        val decodedWatchProgress = LinkedHashMap<String, WatchProgressEntry>().apply {
+            val baseUpdatedSec = root.optLong("wpb", 0L).coerceAtLeast(0L)
+            root.optJSONObject("wp")?.let { wpObj ->
+                val rawEntries = ArrayList<Pair<String, WatchProgressEntry>>(wpObj.length())
+                val keys = wpObj.keys()
+                while (keys.hasNext()) {
+                    val rawK = keys.next()
+                    val cleanK = WatchProgressPolicy.normalizeSceneKey(rawK)
+                    if (cleanK.isEmpty()) continue
+                    val arr = wpObj.optJSONArray(rawK) ?: continue
+                    if (arr.length() < 2) continue
+                    val posSec = arr.optLong(0, 0L).coerceAtLeast(0L)
+                    val durSec = arr.optLong(1, 0L).coerceAtLeast(0L)
+                    val deltaSec = if (arr.length() >= 3) arr.optLong(2, 0L).coerceAtLeast(0L) else 0L
+                    val posMs = posSec * 1000L
+                    val durMs = durSec * 1000L
+                    if (!WatchProgressPolicy.shouldRecord(posMs, durMs)) continue
+                    val updatedAtMs = if (baseUpdatedSec > 0L) (baseUpdatedSec + deltaSec) * 1000L else deltaSec * 1000L
+                    val deletedAt = decodedHistoryDeletedIds[cleanK] ?: 0L
+                    if (updatedAtMs > 0L && (updatedAtMs <= decodedHistoryClearedAtMs || updatedAtMs <= deletedAt)) {
+                        continue
+                    }
+                    rawEntries.add(
+                        cleanK to WatchProgressEntry(
+                            positionMs = posMs.coerceAtMost(durMs),
+                            durationMs = durMs,
+                            updatedAtMs = updatedAtMs
+                        )
+                    )
+                }
+                rawEntries
+                    .sortedByDescending { it.second.updatedAtMs }
+                    .take(WatchProgressPolicy.MAX_ENTRIES)
+                    .forEach { (k, v) ->
+                        val existing = get(k)
+                        if (existing == null || v.updatedAtMs > existing.updatedAtMs || (v.updatedAtMs == existing.updatedAtMs && v.positionMs > existing.positionMs)) {
+                            put(k, v)
+                        }
+                    }
+            }
+        }
+
         return DecodedBackupData(
             links = links,
             actors = actors,
@@ -2765,7 +2889,8 @@ object CloudBackupCodec {
             settings = restoredSettings,
             uiPrefs = restoredUiPrefs,
             historyClearedAtMs = decodedHistoryClearedAtMs,
-            historyDeletedIds = decodedHistoryDeletedIds
+            historyDeletedIds = decodedHistoryDeletedIds,
+            watchProgress = decodedWatchProgress
         )
     }
 

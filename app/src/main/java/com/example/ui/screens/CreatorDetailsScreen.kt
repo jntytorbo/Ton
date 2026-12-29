@@ -59,6 +59,7 @@ import com.example.ui.components.ScrollToTopButton
 import com.example.ui.components.SettingsBottomSheetOptionRow
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsModalBottomSheet
+import com.example.ui.components.applyActorZoomAndPan
 import com.example.ui.components.rememberRestorableLazyGridState
 import com.example.ui.components.rememberSceneCoverRevealAlphaState
 import com.example.ui.components.rememberSettingsColors
@@ -114,13 +115,24 @@ fun CreatorDetailsScreen(
     var canLoadMore by remember(creatorCacheKey) { mutableStateOf(cachedDetails?.canLoadMore ?: true) }
     val onlyhavenSavedKeys by viewModel.savedCreatorKeys.collectAsStateWithLifecycle()
     val pawchiveSavedKeys by viewModel.savedPawchiveCreatorKeys.collectAsStateWithLifecycle()
+    val savedOnlyhavenCreators by viewModel.savedOnlyhavenCreators.collectAsStateWithLifecycle()
+    val savedPawchiveCreators by viewModel.savedPawchiveCreators.collectAsStateWithLifecycle()
     val creatorLookupKey = remember(creator.service, creator.id) {
         "${creator.service.trim().lowercase(java.util.Locale.US)}_${creator.id.trim().lowercase(java.util.Locale.US)}"
     }
+    var editedCreatorOverride by remember(creatorLookupKey) { mutableStateOf<OnlyhavenCreator?>(null) }
+    val liveSavedCreator = remember(savedOnlyhavenCreators, savedPawchiveCreators, isPawchiveCreator, creatorLookupKey) {
+        val list = if (isPawchiveCreator) savedPawchiveCreators else savedOnlyhavenCreators
+        list.firstOrNull {
+            "${it.service.trim().lowercase(java.util.Locale.US)}_${it.id.trim().lowercase(java.util.Locale.US)}" == creatorLookupKey
+        }
+    }
+    val effectiveCreator = liveSavedCreator ?: editedCreatorOverride ?: creator
     val isSaved = remember(onlyhavenSavedKeys, pawchiveSavedKeys, isPawchiveCreator, creatorLookupKey) {
         val source = if (isPawchiveCreator) pawchiveSavedKeys else onlyhavenSavedKeys
         source.any { it.equals(creatorLookupKey, ignoreCase = true) }
     }
+    var showEditCreatorSheet by rememberSaveable { mutableStateOf(false) }
     var errorMessage by remember(creatorCacheKey) { mutableStateOf<String?>(null) }
     var loadMoreError by remember(creatorCacheKey) { mutableStateOf<String?>(null) }
     var isRefreshing by remember(creatorCacheKey) { mutableStateOf(false) }
@@ -385,50 +397,65 @@ fun CreatorDetailsScreen(
                         .appHeaderBackground(palette.bg)
                         .testTag("tophead_bar")
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = statusBarTopPadding)
                             .height(com.example.ui.components.SettingsTokens.TopBarHeight)
-                            .padding(horizontal = 12.dp)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        com.example.ui.components.SettingsCircleIconButton(
-                            icon = appIcon(AppIconRole.BACK),
-                            contentDescription = "Back",
-                            onClick = {
-                                if (selectedPreviewItem != null) {
-                                    selectedPreviewItem = null
-                                } else {
-                                    viewModel.navigateBack()
-                                }
-                            },
-                            colors = settingsColors,
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .testTag("back_button")
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            com.example.ui.components.SettingsCircleIconButton(
+                                icon = appIcon(AppIconRole.BACK),
+                                contentDescription = "Back",
+                                onClick = {
+                                    if (selectedPreviewItem != null) {
+                                        selectedPreviewItem = null
+                                    } else {
+                                        viewModel.navigateBack()
+                                    }
+                                },
+                                colors = settingsColors,
+                                modifier = Modifier.testTag("back_button")
+                            )
 
-                        Text(
-                            text = "Creator Details",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                lineHeight = 22.sp
-                            ),
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(horizontal = 96.dp)
-                                .testTag("tophead_title")
-                        )
+                            Text(
+                                text = "Creator Details",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp,
+                                    lineHeight = 24.sp
+                                ),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("tophead_title")
+                            )
+                        }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.align(Alignment.CenterEnd)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            HeaderActionIconButton(
+                                onClick = { showEditCreatorSheet = true },
+                                colors = settingsColors,
+                                modifier = Modifier.testTag("creator_details_edit_button")
+                            ) { iconSize, _ ->
+                                Icon(
+                                    imageVector = appIcon(AppIconRole.EDIT),
+                                    contentDescription = "Edit Creator",
+                                    tint = settingsColors.textPrimary,
+                                    modifier = Modifier.size(iconSize)
+                                )
+                            }
+
                             val isCustomized = sortMode != OnlyhavenCreatorPostSortMode.MOST_RECENT ||
                                 displayMode != OnlyhavenDisplayMode.COLLAGES
                             HeaderActionIconButton(
@@ -472,9 +499,9 @@ fun CreatorDetailsScreen(
                                 onClick = {
                                     isPopAnimating = true
                                     if (isPawchiveCreator) {
-                                        viewModel.toggleSavePawchiveCreator(creator)
+                                        viewModel.toggleSavePawchiveCreator(effectiveCreator)
                                     } else {
-                                        viewModel.toggleSaveOnlyhavenCreator(creator)
+                                        viewModel.toggleSaveOnlyhavenCreator(effectiveCreator)
                                     }
                                 },
                                 colors = settingsColors,
@@ -519,23 +546,26 @@ fun CreatorDetailsScreen(
                                     .padding(top = 16.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                            val displayTitle = creator.displayName.ifBlank { creator.name }.ifBlank { "Creator" }
+                            val displayTitle = effectiveCreator.displayName.ifBlank { effectiveCreator.name }.ifBlank { "Creator" }
                             val initials = displayTitle.take(2).uppercase(java.util.Locale.US)
 
-                            // Circular Avatar
-                            if (creator.avatarUrl.isNotEmpty()) {
+                            // Circular Avatar (with live Adjust Photo framing)
+                            if (effectiveCreator.avatarUrl.isNotEmpty()) {
                                 val context = LocalContext.current
-                                val avatarRequest = remember(creator.avatarUrl, context) {
+                                val biasX = ((effectiveCreator.avatarPosX.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f) - 50f) / 50f
+                                val biasY = ((effectiveCreator.avatarPosY.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f) - 50f) / 50f
+                                val safeZoom = effectiveCreator.avatarZoom.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
+                                val avatarRequest = remember(effectiveCreator.avatarUrl, context) {
                                     ImageRequest.Builder(context)
-                                        .data(creator.avatarUrl)
+                                        .data(effectiveCreator.avatarUrl)
                                         .size(288, 288)
                                         .precision(Precision.INEXACT)
                                         .allowHardware(true)
                                         .crossfade(false)
                                         .build()
                                 }
-                                var isAvatarLoaded by remember(creator.avatarUrl) { mutableStateOf(false) }
-                                var isAvatarError by remember(creator.avatarUrl) { mutableStateOf(false) }
+                                var isAvatarLoaded by remember(effectiveCreator.avatarUrl) { mutableStateOf(false) }
+                                var isAvatarError by remember(effectiveCreator.avatarUrl) { mutableStateOf(false) }
                                 val avatarAlphaState = rememberSceneCoverRevealAlphaState(
                                     isImageLoaded = isAvatarLoaded,
                                     isImageError = isAvatarError,
@@ -546,7 +576,7 @@ fun CreatorDetailsScreen(
                                     animationSpec = AppMotion.DefaultFloatSpec,
                                     label = "creator_details_avatar_scale"
                                 )
-                                val showAvatarShimmer by remember(creator.avatarUrl) {
+                                val showAvatarShimmer by remember(effectiveCreator.avatarUrl) {
                                     derivedStateOf { avatarAlphaState.value < 0.99f }
                                 }
                                 Box(
@@ -577,6 +607,7 @@ fun CreatorDetailsScreen(
                                             model = avatarRequest,
                                             contentDescription = displayTitle,
                                             contentScale = ContentScale.Crop,
+                                            alignment = BiasAlignment(biasX, biasY),
                                             onSuccess = {
                                                 isAvatarLoaded = true
                                                 isAvatarError = false
@@ -592,6 +623,7 @@ fun CreatorDetailsScreen(
                                                     scaleX = avatarScaleState.value
                                                     scaleY = avatarScaleState.value
                                                 }
+                                                .applyActorZoomAndPan(safeZoom, biasX, biasY)
                                         )
                                     }
                                 }
@@ -915,6 +947,11 @@ fun CreatorDetailsScreen(
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                             modifier = Modifier
                                                 .fillMaxSize()
+                                                .elasticOverscroll(
+                                                    scrollableState = pageGridState,
+                                                    allowStartStretch = false,
+                                                    allowEndStretch = true
+                                                )
                                                 .nestedScroll(pageNestedScrollConnection)
                                                 .testTag("creator_details_grid")
                                         ) {
@@ -1018,11 +1055,23 @@ fun CreatorDetailsScreen(
     // 4. Unified Full-Screen Edge-to-Edge Immersive Preview Overlay
     OnlyhavenPreviewOverlay(
         parentPost = selectedPreviewItem,
-        creator = creator,
+        creator = effectiveCreator,
         initialIndex = initialPreviewIndex,
         onDismiss = { selectedPreviewItem = null },
         viewModel = viewModel
     )
+
+    // 4b. Edit Creator Details Bottom Sheet
+    if (showEditCreatorSheet) {
+        com.example.ui.components.EditOnlyhavenCreatorSheet(
+            creator = effectiveCreator,
+            onSave = { updated ->
+                editedCreatorOverride = updated
+                viewModel.updateOnlyhavenCreator(updated, saveIfNotSaved = true)
+            },
+            onDismiss = { showEditCreatorSheet = false }
+        )
+    }
 
     // 5. Sort & Display Mode (Collages / Separate) Bottom Sheet
     if (showSortSheet) {
@@ -1101,42 +1150,30 @@ fun CreatorDetailsScreen(
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(settingsColors.cardContainer)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OnlyhavenDisplayMode.entries.forEach { mode ->
-                            val isSelected = displayMode == mode
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (isSelected) settingsColors.primaryButtonBg else Color.Transparent
-                                    )
-                                    .clickable {
-                                        displayMode = mode
-                                        animatedDismiss()
-                                    }
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                                    .testTag("creator_display_mode_${mode.apiValue}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = mode.displayName,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = if (isSelected) settingsColors.primaryButtonText else settingsColors.textSecondary
-                                )
+                    com.example.ui.components.SlidingCapsuleTabBar(
+                        tabs = remember {
+                            listOf(
+                                OnlyhavenDisplayMode.COLLAGES.displayName to AppIconRole.GALLERY,
+                                OnlyhavenDisplayMode.SEPARATE.displayName to AppIconRole.CAROUSEL
+                            )
+                        },
+                        selectedIndex = displayMode.ordinal,
+                        onSelectTab = { index ->
+                            displayMode = OnlyhavenDisplayMode.entries.getOrElse(index) {
+                                OnlyhavenDisplayMode.COLLAGES
                             }
+                            animatedDismiss()
+                        },
+                        colors = settingsColors,
+                        testTagPrefix = "creator_display_mode",
+                        contentPadding = PaddingValues(0.dp),
+                        testTagForIndex = { index, _ ->
+                            val mode = OnlyhavenDisplayMode.entries.getOrElse(index) {
+                                OnlyhavenDisplayMode.COLLAGES
+                            }
+                            "creator_display_mode_${mode.apiValue}"
                         }
-                    }
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

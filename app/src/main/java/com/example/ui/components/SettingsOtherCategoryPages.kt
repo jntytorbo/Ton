@@ -6,14 +6,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.local.entity.SettingsEntity
 import com.example.network.GoogleTranslateService
 import com.example.ui.SettingsSection
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
+import com.example.util.PasscodeAutoLockTimeout
 
 // -----------------------------------------------------------------------------
 // CAPTIONS HUB & SUB-PAGES
@@ -526,34 +529,43 @@ fun SettingsNotificationsBatteryPage(
 // -----------------------------------------------------------------------------
 
 @Composable
-fun SettingsPrivacyHub(
+private fun autoLockTimeoutLabel(timeout: PasscodeAutoLockTimeout): String = when (timeout) {
+    PasscodeAutoLockTimeout.IMMEDIATE -> stringResource(R.string.passcode_auto_lock_immediate)
+    PasscodeAutoLockTimeout.SECONDS_30 -> stringResource(R.string.passcode_auto_lock_30s)
+    PasscodeAutoLockTimeout.MINUTE_1 -> stringResource(R.string.passcode_auto_lock_1m)
+    PasscodeAutoLockTimeout.MINUTES_5 -> stringResource(R.string.passcode_auto_lock_5m)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsAppLockSecuritySection(
     isPasscodeEnabled: Boolean,
-    betaTestPrivacy: Boolean,
-    onNavigateTo: (SettingsSection) -> Unit,
-    passcodeHash: String = "",
-    onEnablePasscode: ((String) -> Unit)? = null,
-    onDisablePasscode: (() -> Unit)? = null,
-    onChangePasscode: ((String) -> Unit)? = null,
-    onBetaTestPrivacyChange: ((Boolean) -> Unit)? = null,
+    passcodeHash: String,
+    autoLockTimeout: PasscodeAutoLockTimeout,
+    onAutoLockTimeoutChange: (PasscodeAutoLockTimeout) -> Unit,
+    onEnablePasscode: (String) -> Unit,
+    onDisablePasscode: () -> Unit,
+    onChangePasscode: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val inlinePasscodeEnabled = onEnablePasscode != null && onDisablePasscode != null && onChangePasscode != null
+    val settingsColors = rememberSettingsColors()
     var activeDialogMode by remember { mutableStateOf<PasscodeDialogMode?>(null) }
+    var showAutoLockSheet by remember { mutableStateOf(false) }
 
-    if (inlinePasscodeEnabled && activeDialogMode != null) {
+    if (activeDialogMode != null) {
         PasscodeSetupDialog(
             mode = activeDialogMode!!,
             storedHash = passcodeHash,
             onSuccess = { newPin ->
                 when (activeDialogMode) {
                     PasscodeDialogMode.SETUP_NEW -> {
-                        if (newPin != null) onEnablePasscode!!(newPin)
+                        if (newPin != null) onEnablePasscode(newPin)
                     }
                     PasscodeDialogMode.VERIFY_TO_DISABLE -> {
-                        onDisablePasscode!!()
+                        onDisablePasscode()
                     }
-                    PasscodeDialogMode.CHANGE_OLD, PasscodeDialogMode.CHANGE_NEW -> {
-                        if (newPin != null) onChangePasscode!!(newPin)
+                    PasscodeDialogMode.CHANGE_OLD -> {
+                        if (newPin != null) onChangePasscode(newPin)
                     }
                     null -> {}
                 }
@@ -563,54 +575,137 @@ fun SettingsPrivacyHub(
         )
     }
 
+    if (showAutoLockSheet) {
+        SettingsModalBottomSheet(
+            title = stringResource(R.string.passcode_auto_lock_sheet_title),
+            onDismissRequest = { showAutoLockSheet = false },
+            colors = settingsColors
+        ) {
+            GroupedCard {
+                PasscodeAutoLockTimeout.entries.forEachIndexed { index, option ->
+                    if (index > 0) SettingsDivider()
+                    SettingsBottomSheetOptionRow(
+                        title = autoLockTimeoutLabel(option),
+                        selected = option == autoLockTimeout,
+                        onClick = {
+                            onAutoLockTimeoutChange(option)
+                            showAutoLockSheet = false
+                        },
+                        colors = settingsColors,
+                        modifier = Modifier.testTag("auto_lock_option_${option.id}")
+                    )
+                }
+            }
+        }
+    }
+
+    Column(modifier = modifier) {
+        SettingsSectionHeader(text = stringResource(R.string.passcode_security_title))
+        GroupedCard {
+            SettingsRow(
+                title = stringResource(R.string.passcode_row_title),
+                iconRole = if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN,
+                trailing = {
+                    AppSwitch(
+                        checked = isPasscodeEnabled,
+                        onCheckedChange = { enable ->
+                            activeDialogMode = if (enable) {
+                                PasscodeDialogMode.SETUP_NEW
+                            } else {
+                                PasscodeDialogMode.VERIFY_TO_DISABLE
+                            }
+                        },
+                        modifier = Modifier.testTag("app_passcode_switch")
+                    )
+                },
+                onClick = {
+                    activeDialogMode = if (isPasscodeEnabled) {
+                        PasscodeDialogMode.VERIFY_TO_DISABLE
+                    } else {
+                        PasscodeDialogMode.SETUP_NEW
+                    }
+                },
+                modifier = Modifier.testTag("settings_privacy_app_lock_row")
+            )
+
+            SettingsExpandableVisibility(visible = isPasscodeEnabled) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.passcode_change_row_title),
+                        iconRole = AppIconRole.KEY,
+                        trailing = { SettingsNavigationChevron() },
+                        onClick = { activeDialogMode = PasscodeDialogMode.CHANGE_OLD },
+                        modifier = Modifier.testTag("settings_change_passcode_row")
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.passcode_auto_lock_row_title),
+                        iconRole = AppIconRole.HISTORY,
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = autoLockTimeoutLabel(autoLockTimeout),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                    color = settingsColors.textSecondary
+                                )
+                                SettingsNavigationChevron()
+                            }
+                        },
+                        onClick = { showAutoLockSheet = true },
+                        modifier = Modifier.testTag("settings_auto_lock_row")
+                    )
+                }
+            }
+        }
+        Text(
+            text = stringResource(R.string.passcode_privacy_footer),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+            color = settingsColors.textSecondary,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)
+        )
+    }
+}
+
+@Composable
+fun SettingsPrivacyHub(
+    isPasscodeEnabled: Boolean,
+    betaTestPrivacy: Boolean,
+    onNavigateTo: (SettingsSection) -> Unit,
+    passcodeHash: String = "",
+    autoLockTimeout: PasscodeAutoLockTimeout = PasscodeAutoLockTimeout.IMMEDIATE,
+    onAutoLockTimeoutChange: ((PasscodeAutoLockTimeout) -> Unit)? = null,
+    onEnablePasscode: ((String) -> Unit)? = null,
+    onDisablePasscode: (() -> Unit)? = null,
+    onChangePasscode: ((String) -> Unit)? = null,
+    onBetaTestPrivacyChange: ((Boolean) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val inlinePasscodeEnabled = onEnablePasscode != null && onDisablePasscode != null && onChangePasscode != null
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
-        Column {
-            SettingsSectionHeader(text = "App Security")
-            GroupedCard {
-                if (inlinePasscodeEnabled) {
+        if (inlinePasscodeEnabled) {
+            SettingsAppLockSecuritySection(
+                isPasscodeEnabled = isPasscodeEnabled,
+                passcodeHash = passcodeHash,
+                autoLockTimeout = autoLockTimeout,
+                onAutoLockTimeoutChange = { onAutoLockTimeoutChange?.invoke(it) },
+                onEnablePasscode = onEnablePasscode!!,
+                onDisablePasscode = onDisablePasscode!!,
+                onChangePasscode = onChangePasscode!!
+            )
+        } else {
+            Column {
+                SettingsSectionHeader(text = stringResource(R.string.passcode_security_title))
+                GroupedCard {
                     SettingsRow(
-                        title = "App Passcode Lock",
-                        iconRole = if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN,
-                        trailing = {
-                            AppSwitch(
-                                checked = isPasscodeEnabled,
-                                onCheckedChange = { enable ->
-                                    activeDialogMode = if (enable) {
-                                        PasscodeDialogMode.SETUP_NEW
-                                    } else {
-                                        PasscodeDialogMode.VERIFY_TO_DISABLE
-                                    }
-                                },
-                                modifier = Modifier.testTag("app_passcode_switch")
-                            )
-                        },
-                        onClick = {
-                            activeDialogMode = if (isPasscodeEnabled) {
-                                PasscodeDialogMode.VERIFY_TO_DISABLE
-                            } else {
-                                PasscodeDialogMode.SETUP_NEW
-                            }
-                        },
-                        modifier = Modifier.testTag("settings_privacy_app_lock_row")
-                    )
-
-                    SettingsExpandableVisibility(visible = isPasscodeEnabled) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            SettingsDivider()
-                            SettingsRow(
-                                title = "Change Passcode",
-                                iconRole = AppIconRole.KEY,
-                                trailing = { SettingsNavigationChevron() },
-                                onClick = { activeDialogMode = PasscodeDialogMode.CHANGE_OLD }
-                            )
-                        }
-                    }
-                } else {
-                    SettingsRow(
-                        title = "App Passcode Lock",
+                        title = stringResource(R.string.passcode_row_title),
                         iconRole = if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN,
                         trailing = { SettingsNavigationChevron() },
                         onClick = { onNavigateTo(SettingsSection.PRIVACY_APP_LOCK) },
@@ -658,78 +753,23 @@ fun SettingsPrivacyAppLockPage(
     onEnablePasscode: (String) -> Unit,
     onDisablePasscode: () -> Unit,
     onChangePasscode: (String) -> Unit,
+    autoLockTimeout: PasscodeAutoLockTimeout = PasscodeAutoLockTimeout.IMMEDIATE,
+    onAutoLockTimeoutChange: (PasscodeAutoLockTimeout) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var activeDialogMode by remember { mutableStateOf<PasscodeDialogMode?>(null) }
-
-    if (activeDialogMode != null) {
-        PasscodeSetupDialog(
-            mode = activeDialogMode!!,
-            storedHash = passcodeHash,
-            onSuccess = { newPin ->
-                when (activeDialogMode) {
-                    PasscodeDialogMode.SETUP_NEW -> {
-                        if (newPin != null) onEnablePasscode(newPin)
-                    }
-                    PasscodeDialogMode.VERIFY_TO_DISABLE -> {
-                        onDisablePasscode()
-                    }
-                    PasscodeDialogMode.CHANGE_OLD, PasscodeDialogMode.CHANGE_NEW -> {
-                        if (newPin != null) onChangePasscode(newPin)
-                    }
-                    null -> {}
-                }
-                activeDialogMode = null
-            },
-            onDismiss = { activeDialogMode = null }
-        )
-    }
-
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
-        Column {
-            SettingsSectionHeader(text = "App Security")
-            GroupedCard {
-                SettingsRow(
-                    title = "App Passcode Lock",
-                    imageVector = appIcon(if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN),
-                    trailing = {
-                        AppSwitch(
-                            checked = isPasscodeEnabled,
-                            onCheckedChange = { enable ->
-                                activeDialogMode = if (enable) {
-                                    PasscodeDialogMode.SETUP_NEW
-                                } else {
-                                    PasscodeDialogMode.VERIFY_TO_DISABLE
-                                }
-                            },
-                            modifier = Modifier.testTag("app_passcode_switch")
-                        )
-                    },
-                    onClick = {
-                        activeDialogMode = if (isPasscodeEnabled) {
-                            PasscodeDialogMode.VERIFY_TO_DISABLE
-                        } else {
-                            PasscodeDialogMode.SETUP_NEW
-                        }
-                    }
-                )
-
-                SettingsExpandableVisibility(visible = isPasscodeEnabled) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SettingsDivider()
-                        SettingsRow(
-                            title = "Change Passcode",
-                            imageVector = appIcon(AppIconRole.KEY),
-                            trailing = { SettingsNavigationChevron() },
-                            onClick = { activeDialogMode = PasscodeDialogMode.CHANGE_OLD }
-                        )
-                    }
-                }
-            }
-        }
+        SettingsAppLockSecuritySection(
+            isPasscodeEnabled = isPasscodeEnabled,
+            passcodeHash = passcodeHash,
+            autoLockTimeout = autoLockTimeout,
+            onAutoLockTimeoutChange = onAutoLockTimeoutChange,
+            onEnablePasscode = onEnablePasscode,
+            onDisablePasscode = onDisablePasscode,
+            onChangePasscode = onChangePasscode
+        )
     }
 }
 

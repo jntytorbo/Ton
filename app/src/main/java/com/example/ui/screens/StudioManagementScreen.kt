@@ -215,6 +215,7 @@ internal fun StudiosManagementPageContent(
                     ),
                     modifier = Modifier
                         .fillMaxSize()
+                        .elasticOverscroll(renderedListState)
                         .testTag("studio_management_list")
                 ) {
                     item(

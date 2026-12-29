@@ -241,7 +241,8 @@ fun BookmarksScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = padding.calculateTopPadding()),
+                    .padding(top = padding.calculateTopPadding())
+                    .elasticOverscroll(listState),
                 contentPadding = PaddingValues(bottom = 116.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {

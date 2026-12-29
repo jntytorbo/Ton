@@ -145,21 +145,29 @@ fun StudioDetailsDialog(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(accent.copy(alpha = 0.14f))
                                         .clickable(
                                             role = Role.Button,
                                             onClick = { isAdjustMode = true }
                                         )
                                         .testTag("adjust_studio_bg_button")
                                 ) {
-                                    Icon(
-                                        imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
-                                        contentDescription = "Adjust Logo Background",
-                                        tint = accent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(accent.copy(alpha = 0.14f))
+                                    ) {
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
+                                            contentDescription = "Adjust Logo Background",
+                                            tint = accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                                 SettingsBottomSheetCloseButton(
                                     onClick = onDismiss,
@@ -302,33 +310,38 @@ fun StudioDetailsDialog(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(settingsColors.buttonContainer)
                                     .clickable(
                                         role = Role.Button,
                                         onClick = { isAdjustMode = false }
                                     )
                                     .testTag("adjust_logo_bg_back_button")
                             ) {
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.BACK),
-                                    contentDescription = "Back",
-                                    tint = settingsColors.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(settingsColors.buttonContainer)
+                                ) {
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.BACK),
+                                        contentDescription = "Back",
+                                        tint = settingsColors.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         },
                         trailingAction = {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .height(36.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        if (!isCustomBgEnabled) accent.copy(alpha = 0.16f)
-                                        else settingsColors.buttonContainer
-                                    )
                                     .clickable(
                                         role = Role.Button,
                                         onClick = {
@@ -336,15 +349,26 @@ fun StudioDetailsDialog(
                                             gradientFraction = autoFraction
                                         }
                                     )
-                                    .padding(horizontal = 14.dp)
                                     .testTag("studio_details_auto_bg_button")
                             ) {
-                                Text(
-                                    text = "Auto",
-                                    color = if (!isCustomBgEnabled) accent else settingsColors.textSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (!isCustomBgEnabled) accent.copy(alpha = 0.16f)
+                                            else settingsColors.buttonContainer
+                                        )
+                                        .padding(horizontal = 14.dp)
+                                ) {
+                                    Text(
+                                        text = "Auto",
+                                        color = if (!isCustomBgEnabled) accent else settingsColors.textSecondary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
                             }
                         },
                         showCloseButton = false,

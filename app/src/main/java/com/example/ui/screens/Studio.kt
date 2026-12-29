@@ -889,13 +889,20 @@ fun StudioScreen(
         manualBgColorHex = manualBgHex
     )
     val studioBgColor = bgResolution.color
+    var showFollowChoiceSheet by rememberSaveable(screenKey) { mutableStateOf(false) }
+
     val onToggleFavoriteStudio: () -> Unit = {
-        viewModel.toggleSaveStudio(
-            studioId = matchedStudioEntity?.stashDbId ?: resolvedStudioId.ifBlank { studioId },
-            studioName = effectiveStudioTitle,
-            studioLogo = effectiveLogoUrl.ifBlank { null },
-            isJavStash = effectiveIsJavStash
-        )
+        val isSexMexStudio = isSexMexFallback || effectiveStudioTitle.equals("SexMex", ignoreCase = true)
+        if (!isFavorited && !isSexMexStudio) {
+            showFollowChoiceSheet = true
+        } else {
+            viewModel.toggleSaveStudio(
+                studioId = matchedStudioEntity?.stashDbId ?: resolvedStudioId.ifBlank { studioId },
+                studioName = effectiveStudioTitle,
+                studioLogo = effectiveLogoUrl.ifBlank { null },
+                isJavStash = effectiveIsJavStash
+            )
+        }
     }
 
     Scaffold(
@@ -1038,6 +1045,7 @@ fun StudioScreen(
                 columns = GridCells.Fixed(2),
                 modifier = Modifier
                     .fillMaxSize()
+                    .elasticOverscroll(gridState)
                     .testTag("studio_scenes_grid"),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 120.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1357,7 +1365,7 @@ fun StudioScreen(
                     label = followLabel,
                     icon = AppIconRole.HEART,
                     isActive = isFavorited,
-                    dismissOnClick = false,
+                    dismissOnClick = !isFavorited && !isSexMexFallback && !effectiveStudioTitle.equals("SexMex", ignoreCase = true),
                     testTag = "studio_preview_follow_button",
                     onClick = onToggleFavoriteStudio
                 )
@@ -1394,6 +1402,35 @@ fun StudioScreen(
             ),
             actions = previewActions,
             onDismiss = { showLogoPreview = false }
+        )
+    }
+
+    if (showFollowChoiceSheet) {
+        com.example.ui.components.FollowTargetChoiceSheet(
+            name = effectiveStudioTitle,
+            kind = com.example.ui.components.FollowTargetKind.STUDIO,
+            isJavStash = effectiveIsJavStash,
+            imageUrl = effectiveLogoUrl.ifBlank { null },
+            logoBgColor = studioBgColor,
+            onFollowAndAddCatalog = {
+                viewModel.toggleSaveStudio(
+                    studioId = matchedStudioEntity?.stashDbId ?: resolvedStudioId.ifBlank { studioId },
+                    studioName = effectiveStudioTitle,
+                    studioLogo = effectiveLogoUrl.ifBlank { null },
+                    isJavStash = effectiveIsJavStash,
+                    addAsCatalog = true
+                )
+            },
+            onFollowOnly = {
+                viewModel.toggleSaveStudio(
+                    studioId = matchedStudioEntity?.stashDbId ?: resolvedStudioId.ifBlank { studioId },
+                    studioName = effectiveStudioTitle,
+                    studioLogo = effectiveLogoUrl.ifBlank { null },
+                    isJavStash = effectiveIsJavStash,
+                    addAsCatalog = false
+                )
+            },
+            onDismissRequest = { showFollowChoiceSheet = false }
         )
     }
 }

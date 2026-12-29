@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -811,6 +812,7 @@ internal fun KanimeGalleryLightboxDialog(
             ) { pageIndex ->
                 var scale by remember(pageIndex) { mutableFloatStateOf(1f) }
                 var offset by remember(pageIndex) { mutableStateOf(Offset.Zero) }
+                var boxSize by remember(pageIndex) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
 
                 LaunchedEffect(pagerState.currentPage) {
                     if (pagerState.currentPage != pageIndex) {
@@ -823,10 +825,12 @@ internal fun KanimeGalleryLightboxDialog(
                     val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
                     scale = nextScale
                     if (pagerState.currentPage == pageIndex) currentPageScale = nextScale
-                    offset = if (nextScale > 1.02f) {
+                    offset = if (nextScale > 1.05f && boxSize.width > 0 && boxSize.height > 0) {
+                        val maxX = (boxSize.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                        val maxY = (boxSize.height * (nextScale - 1f) / 2f).coerceAtLeast(0f)
                         Offset(
-                            x = (offset.x + panChange.x).coerceIn(-600f * nextScale, 600f * nextScale),
-                            y = (offset.y + panChange.y).coerceIn(-600f * nextScale, 600f * nextScale)
+                            x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                            y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
                         )
                     } else {
                         Offset.Zero
@@ -844,14 +848,28 @@ internal fun KanimeGalleryLightboxDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .onSizeChanged { boxSize = it }
                         .pointerInput(pageIndex) {
                             detectTapGestures(
-                                onDoubleTap = {
-                                    if (scale > 1.1f) {
+                                onDoubleTap = { tapOffset ->
+                                    if (scale > 1.05f) {
                                         scale = 1f
                                         offset = Offset.Zero
                                     } else {
-                                        scale = 2.4f
+                                        val targetScale = 2.4f
+                                        scale = targetScale
+                                        if (boxSize.width > 0 && boxSize.height > 0) {
+                                            val center = Offset(boxSize.width / 2f, boxSize.height / 2f)
+                                            val focus = tapOffset - center
+                                            val maxX = (boxSize.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+                                            val maxY = (boxSize.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+                                            offset = Offset(
+                                                x = (-focus.x * (targetScale - 1f)).coerceIn(-maxX, maxX),
+                                                y = (-focus.y * (targetScale - 1f)).coerceIn(-maxY, maxY)
+                                            )
+                                        } else {
+                                            offset = Offset.Zero
+                                        }
                                     }
                                     if (pagerState.currentPage == pageIndex) currentPageScale = scale
                                 }

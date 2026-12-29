@@ -339,6 +339,17 @@ sealed class ScreenState {
         )
     }
 
+    data class ProviderCatalogs(val provider: com.example.ui.util.ProviderCatalogType) : ScreenState() {
+        override val canonicalKey: String
+            get() = "secondary:provider_catalogs:${provider.name}"
+        override val routePolicy: RoutePolicy = RoutePolicy(
+            layer = RouteLayer.SECONDARY,
+            ownerTabId = "home",
+            showBottomBar = true,
+            preserveHomeSearch = false
+        )
+    }
+
     data class StashSceneDetails(val scene: StashScene) : ScreenState() {
         override val canonicalKey: String
             get() = "secondary:scene_details:${scene.isJavStash}:${scene.id.trim()}"
@@ -979,7 +990,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "startup_animation_duration_ms",
                     com.example.ui.components.AppMotion.DefaultNormalDurationMs
                 ).coerceIn(100, 700),
-                showHeaderIconCircles = prefs.getBoolean("startup_header_icon_circles", false),
+                showHeaderIconCircles = prefs.getBoolean("startup_header_icon_circles", true),
                 hideUpcomingJavScenes = prefs.getBoolean("startup_hide_upcoming_jav_scenes", false),
                 hideStashCompilations = prefs.getBoolean("startup_hide_stash_compilations", false),
                 compilationExcludedKeywords = if (prefs.contains("startup_compilation_excluded_keywords_json")) {
@@ -1002,7 +1013,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 heroDisplayStyle = com.example.data.local.entity.HeroDisplayStyle.fromId(
                     prefs.getString("startup_hero_display_style", com.example.data.local.entity.HeroDisplayStyle.CARD_STAGE.id)
                 ).id,
-                heroCatalogIds = parseStringArray(prefs.getString("startup_hero_catalog_ids_json", null))
+                heroCatalogIds = parseStringArray(prefs.getString("startup_hero_catalog_ids_json", null)),
+                groupPornhubCatalogs = prefs.getBoolean("startup_group_pornhub_catalogs", false),
+                groupXhamsterCatalogs = prefs.getBoolean("startup_group_xhamster_catalogs", false)
             ).also {
                 com.example.ui.components.AppMotion.updateDurationMs(it.animationDurationMs)
             }
@@ -1044,6 +1057,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sett.heroModeEnabled,
             heroStyleId,
             sett.heroCatalogIds,
+            sett.groupPornhubCatalogs,
+            sett.groupXhamsterCatalogs,
             passcodeActive
         )
         if (lastPersistedStartupSnapshotHash == snapshotHash) return
@@ -1078,6 +1093,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .putBoolean("startup_hero_mode_enabled", sett.heroModeEnabled)
                     .putString("startup_hero_display_style", heroStyleId)
                     .putString("startup_hero_catalog_ids_json", JSONArray(sett.heroCatalogIds).toString())
+                    .putBoolean("startup_group_pornhub_catalogs", sett.groupPornhubCatalogs)
+                    .putBoolean("startup_group_xhamster_catalogs", sett.groupXhamsterCatalogs)
                     .putBoolean("startup_passcode_enabled", passcodeActive)
                     .apply()
             }
@@ -1115,6 +1132,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var studiosSnapshot: List<StudioEntity> = emptyList()
 
             try {
+                com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(app)
                 // Single parallel Room snapshot instead of redundant sequential .first() queries
                 val (loadedSettings, existingLinks, existingActors, existingStudios) = coroutineScope {
                     val settingsDeferred = async { repository.settings.first() ?: SettingsEntity() }
@@ -1561,15 +1579,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAppLocked = MutableStateFlow(false)
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
+    private val _passcodeAutoLockTimeout = MutableStateFlow(
+        com.example.util.PasscodeManager.getAutoLockTimeout(getApplication())
+    )
+    val passcodeAutoLockTimeout: StateFlow<com.example.util.PasscodeAutoLockTimeout> =
+        _passcodeAutoLockTimeout.asStateFlow()
+
     private var _hasUnlockedThisSession = false
     private var suppressNextBackgroundLockCount: Int = 0
+    private var suppressNextBackgroundLockUntilElapsedMs: Long = 0L
+    private var backgroundedAtElapsedMs: Long = 0L
+
+    fun setPasscodeAutoLockTimeout(timeout: com.example.util.PasscodeAutoLockTimeout) {
+        _passcodeAutoLockTimeout.value = timeout
+        com.example.util.PasscodeManager.setAutoLockTimeout(getApplication(), timeout)
+    }
 
     fun suppressNextBackgroundLock() {
         suppressNextBackgroundLockCount = (suppressNextBackgroundLockCount + 1).coerceAtMost(2)
+        suppressNextBackgroundLockUntilElapsedMs = android.os.SystemClock.elapsedRealtime() + 15_000L
     }
 
     fun clearBackgroundLockSuppression() {
         suppressNextBackgroundLockCount = 0
+        suppressNextBackgroundLockUntilElapsedMs = 0L
     }
 
     fun lockAppOnBackground(
@@ -1577,54 +1610,155 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isChangingConfigurations: Boolean = false
     ) {
         if (isInPipMode || isChangingConfigurations) return
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
         if (suppressNextBackgroundLockCount > 0) {
-            suppressNextBackgroundLockCount--
-            return
+            if (nowElapsed <= suppressNextBackgroundLockUntilElapsedMs) {
+                suppressNextBackgroundLockCount--
+                if (suppressNextBackgroundLockCount == 0) {
+                    suppressNextBackgroundLockUntilElapsedMs = 0L
+                }
+                return
+            } else {
+                // Expired free-pass: never let an abandoned permission/picker call disable locking
+                clearBackgroundLockSuppression()
+            }
         }
         val currentSettings = latestAuthoritativeSettings ?: settings.value
-        if (currentSettings.isPasscodeEnabled && currentSettings.passcodeHash.isNotBlank()) {
+        val passcodeActive = currentSettings.isPasscodeEnabled && currentSettings.passcodeHash.isNotBlank()
+        if (!passcodeActive) return
+
+        backgroundedAtElapsedMs = nowElapsed
+        if (_passcodeAutoLockTimeout.value == com.example.util.PasscodeAutoLockTimeout.IMMEDIATE) {
             _hasUnlockedThisSession = false
             _isAppLocked.value = true
         }
     }
 
-    fun unlockApp(enteredPin: String): Boolean {
-        val authoritative = latestAuthoritativeSettings
-        if (authoritative == null && _isAppLocked.value) return false
-        val currentSettings = authoritative ?: settings.value
-        if (!currentSettings.isPasscodeEnabled || currentSettings.passcodeHash.isBlank()) {
-            _isAppLocked.value = false
-            _hasUnlockedThisSession = true
-            loadHomeCatalogIfNeeded(forceRefresh = false)
-            startPostLaunchIdleWarmup()
-            return true
+    fun checkAndApplyAutoLockOnForeground() {
+        clearBackgroundLockSuppression()
+        val bgAt = backgroundedAtElapsedMs
+        backgroundedAtElapsedMs = 0L
+        if (bgAt <= 0L || _isAppLocked.value) return
+        val currentSettings = latestAuthoritativeSettings ?: settings.value
+        if (!currentSettings.isPasscodeEnabled || currentSettings.passcodeHash.isBlank()) return
+        val elapsedMs = (android.os.SystemClock.elapsedRealtime() - bgAt).coerceAtLeast(0L)
+        if (elapsedMs >= _passcodeAutoLockTimeout.value.delayMs) {
+            _hasUnlockedThisSession = false
+            _isAppLocked.value = true
         }
-        val isValid = com.example.util.PasscodeManager.verifyPasscode(enteredPin, currentSettings.passcodeHash)
-        if (isValid) {
-            _hasUnlockedThisSession = true
-            _isAppLocked.value = false
-            loadHomeCatalogIfNeeded(forceRefresh = false)
-            startPostLaunchIdleWarmup()
-        }
-        return isValid
     }
 
+    fun retryLoadSecuritySettings() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = runCatching { repository.getSettingsOnce() }.getOrNull() ?: return@launch
+            latestAuthoritativeSettings = loaded
+            hasReceivedRoomSettings = true
+            if (loaded.isPasscodeEnabled && loaded.passcodeHash.isBlank()) {
+                // Auto-heal inconsistent enabled-with-empty-hash state
+                withContext(Dispatchers.Main) {
+                    disablePasscode()
+                }
+            } else if (!loaded.isPasscodeEnabled) {
+                persistPasscodeStartupFlagSync(false)
+                _hasUnlockedThisSession = true
+                _isAppLocked.value = false
+                withContext(Dispatchers.Main) {
+                    loadHomeCatalogIfNeeded(forceRefresh = false)
+                    startPostLaunchIdleWarmup()
+                }
+            }
+        }
+    }
+
+    private fun persistPasscodeStartupFlagSync(active: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>()
+                    .getSharedPreferences("startup_prefs_v1", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("startup_passcode_enabled", active)
+                    .commit()
+            }
+        }
+    }
+
+    fun unlockAppDetailed(enteredPin: String): com.example.util.PasscodeUnlockResult {
+        val app = getApplication<Application>()
+        val lockoutSeconds = com.example.util.PasscodeManager.getRemainingLockoutSeconds(app)
+        if (lockoutSeconds > 0) {
+            return com.example.util.PasscodeUnlockResult.LockedOut(lockoutSeconds)
+        }
+        val authoritative = latestAuthoritativeSettings
+        if (authoritative == null && _isAppLocked.value) {
+            return com.example.util.PasscodeUnlockResult.Unavailable
+        }
+        val currentSettings = authoritative ?: settings.value
+        if (!currentSettings.isPasscodeEnabled || currentSettings.passcodeHash.isBlank()) {
+            if (currentSettings.isPasscodeEnabled && currentSettings.passcodeHash.isBlank()) {
+                disablePasscode()
+            } else {
+                _isAppLocked.value = false
+                _hasUnlockedThisSession = true
+                loadHomeCatalogIfNeeded(forceRefresh = false)
+                startPostLaunchIdleWarmup()
+            }
+            return com.example.util.PasscodeUnlockResult.Success
+        }
+        val isValid = com.example.util.PasscodeManager.verifyPasscode(enteredPin, currentSettings.passcodeHash)
+        return if (isValid) {
+            com.example.util.PasscodeManager.resetFailedAttempts(app)
+            if (com.example.util.PasscodeManager.isLegacyHash(currentSettings.passcodeHash)) {
+                // Transparently upgrade legacy SHA-256 hash to salted PBKDF2
+                val upgradedHash = com.example.util.PasscodeManager.hashPasscode(enteredPin)
+                updateSettings(currentSettings.copy(isPasscodeEnabled = true, passcodeHash = upgradedHash))
+            }
+            _hasUnlockedThisSession = true
+            _isAppLocked.value = false
+            loadHomeCatalogIfNeeded(forceRefresh = false)
+            startPostLaunchIdleWarmup()
+            com.example.util.PasscodeUnlockResult.Success
+        } else {
+            val triggeredLockoutSeconds = com.example.util.PasscodeManager.recordFailedAttempt(app)
+            if (triggeredLockoutSeconds > 0) {
+                com.example.util.PasscodeUnlockResult.LockedOut(triggeredLockoutSeconds)
+            } else {
+                com.example.util.PasscodeUnlockResult.Invalid(
+                    com.example.util.PasscodeManager.getRemainingAttemptsBeforeLockout(app)
+                )
+            }
+        }
+    }
+
+    fun unlockApp(enteredPin: String): Boolean =
+        unlockAppDetailed(enteredPin) is com.example.util.PasscodeUnlockResult.Success
+
     fun enablePasscode(newPin: String) {
+        if (!com.example.util.PasscodeManager.isValidPinFormat(newPin)) return
+        val app = getApplication<Application>()
         val hash = com.example.util.PasscodeManager.hashPasscode(newPin)
+        com.example.util.PasscodeManager.resetFailedAttempts(app)
         updateSettings(settings.value.copy(isPasscodeEnabled = true, passcodeHash = hash))
+        persistPasscodeStartupFlagSync(true)
         _hasUnlockedThisSession = true
         _isAppLocked.value = false
     }
 
     fun disablePasscode() {
+        val app = getApplication<Application>()
+        com.example.util.PasscodeManager.resetFailedAttempts(app)
         updateSettings(settings.value.copy(isPasscodeEnabled = false, passcodeHash = ""))
+        persistPasscodeStartupFlagSync(false)
         _hasUnlockedThisSession = true
         _isAppLocked.value = false
     }
 
     fun changePasscode(newPin: String) {
+        if (!com.example.util.PasscodeManager.isValidPinFormat(newPin)) return
+        val app = getApplication<Application>()
         val hash = com.example.util.PasscodeManager.hashPasscode(newPin)
+        com.example.util.PasscodeManager.resetFailedAttempts(app)
         updateSettings(settings.value.copy(isPasscodeEnabled = true, passcodeHash = hash))
+        persistPasscodeStartupFlagSync(true)
     }
 
     // Multi-Key LRU Scroll Position Memory Store (pinned core keys + reset version tracking)
@@ -2385,6 +2519,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val catalogueNativeAvatarCache = ConcurrentHashMap<String, String>()
+    @Volatile private var cachedXhamsterCoverMapRef: Map<String, List<StashScene>>? = null
+    @Volatile private var cachedXhamsterCoverUrls: Set<String> = emptySet()
+
+    private fun getXhamsterKnownCoverUrls(): Set<String> {
+        val currentMap = _customXhamsterCatalogScenes.value
+        if (cachedXhamsterCoverMapRef === currentMap) {
+            return cachedXhamsterCoverUrls
+        }
+        val covers = HashSet<String>()
+        for (scenes in currentMap.values) {
+            for (s in scenes) {
+                s.coverUrl?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let { covers.add(it) }
+                s.fallbackCoverUrl?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let { covers.add(it) }
+            }
+        }
+        cachedXhamsterCoverMapRef = currentMap
+        cachedXhamsterCoverUrls = covers
+        return covers
+    }
+
+    private fun isSinglePerformerScene(scene: StashScene): Boolean {
+        val names = HashSet<String>()
+        for (p in scene.allPerformers) {
+            val n = p.name.trim().lowercase(Locale.US)
+            if (n.isNotEmpty() && n != "xhamster" && n != "pornhub") names.add(n)
+        }
+        for (p in scene.femalePerformers) {
+            val n = p.name.trim().lowercase(Locale.US)
+            if (n.isNotEmpty() && n != "xhamster" && n != "pornhub") names.add(n)
+        }
+        return names.size <= 1
+    }
+
+    private fun normalizePerformerMatchName(raw: String?): String {
+        return raw.orEmpty()
+            .trim()
+            .lowercase(Locale.US)
+            .replace(Regex("""[^a-z0-9]+"""), " ")
+            .trim()
+    }
 
     private fun isLikelyVideoCoverAvatar(candidateUrl: String?, scene: StashScene): Boolean {
         val clean = candidateUrl?.trim().orEmpty()
@@ -2394,15 +2568,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val fallbackCover = scene.fallbackCoverUrl?.trim().orEmpty()
         if (fallbackCover.isNotEmpty() && clean.equals(fallbackCover, ignoreCase = true)) return true
         if (isXhamsterCatalogScene(scene)) {
-            val anySceneCover = _customXhamsterCatalogScenes.value.values.any { scenes ->
-                scenes.any { s ->
-                    val sCover = s.coverUrl?.trim().orEmpty()
-                    val sFallback = s.fallbackCoverUrl?.trim().orEmpty()
-                    (sCover.isNotEmpty() && sCover.equals(clean, ignoreCase = true)) ||
-                        (sFallback.isNotEmpty() && sFallback.equals(clean, ignoreCase = true))
-                }
-            }
-            if (anySceneCover) return true
+            if (clean.lowercase(Locale.US) in getXhamsterKnownCoverUrls()) return true
         }
         return false
     }
@@ -2419,14 +2585,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val perfName = performer.name.trim()
-        val cacheKey = "${if (isPh) "ph" else "xh"}:${performer.id.trim().lowercase()}:${perfName.lowercase()}"
+        val cacheKey = "${if (isPh) "ph" else "xh"}:${performer.id.trim().lowercase(Locale.US)}:${perfName.lowercase(Locale.US)}"
+        val allowStudioUrlFallback = isSinglePerformerScene(scene)
 
         if (isXh) {
             val xhProfileUrl = XhamsterCatalogScraper.extractActorProfileUrl(performer.id)
-                ?: scene.studioUrl?.takeIf { XhamsterCatalogScraper.isAllowedProfileUrl(it) }
+                ?: if (allowStudioUrlFallback) {
+                    scene.studioUrl?.takeIf { XhamsterCatalogScraper.isAllowedProfileUrl(it) }
+                } else {
+                    null
+                }
             val matchedCat = _customXhamsterCatalogues.value.firstOrNull { cat ->
                 (xhProfileUrl != null && cat.profileUrl.equals(xhProfileUrl, ignoreCase = true)) ||
-                    cat.modelName.equals(perfName, ignoreCase = true)
+                    (xhProfileUrl == null && cat.modelName.equals(perfName, ignoreCase = true))
             }
             matchedCat?.avatarUrl?.trim()?.takeIf {
                 it.isNotEmpty() && !isStashDbOrJavStashAvatarUrl(it) && !isLikelyVideoCoverAvatar(it, scene)
@@ -2439,7 +2610,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cachedProfileAvatar = xhamsterPerformerCache.values.firstNotNullOfOrNull { entry ->
                 val details = entry.profileDetails ?: return@firstNotNullOfOrNull null
                 val matchesUrl = xhProfileUrl != null && details.profileUrl.equals(xhProfileUrl, ignoreCase = true)
-                val matchesName = details.name.equals(perfName, ignoreCase = true)
+                val matchesName = xhProfileUrl == null && details.name.equals(perfName, ignoreCase = true)
                 if ((matchesUrl || matchesName) &&
                     details.avatarUrl.isNotBlank() &&
                     !isLikelyVideoCoverAvatar(details.avatarUrl, scene)
@@ -2455,14 +2626,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else if (isPh) {
             val phProfileUrl = PornhubScraper.extractActorProfileUrl(performer.id)
-                ?: scene.studioUrl?.takeIf { it.contains("pornhub.com", ignoreCase = true) }
+                ?: if (allowStudioUrlFallback) {
+                    scene.studioUrl?.takeIf { PornhubScraper.isAllowedProfileUrl(it) }
+                } else {
+                    null
+                }
             val matchedCat = _customPornhubCatalogues.value.firstOrNull { cat ->
                 (phProfileUrl != null && cat.profileUrl.equals(phProfileUrl, ignoreCase = true)) ||
-                    cat.modelName.equals(perfName, ignoreCase = true)
+                    (phProfileUrl == null && cat.modelName.equals(perfName, ignoreCase = true))
             }
-            matchedCat?.avatarUrl?.trim()?.takeIf { it.isNotEmpty() && !isStashDbOrJavStashAvatarUrl(it) }?.let {
+            matchedCat?.avatarUrl?.trim()?.takeIf {
+                it.isNotEmpty() && !isStashDbOrJavStashAvatarUrl(it) && !isLikelyVideoCoverAvatar(it, scene)
+            }?.let {
                 catalogueNativeAvatarCache[cacheKey] = it
                 return it
+            }
+
+            // Check live PornhubPerformerScreen profile cache so Scene Details matches Performer 1:1
+            val cachedPhProfileAvatar = pornhubPerformerCache.values.firstNotNullOfOrNull { entry ->
+                val details = entry.profileDetails ?: return@firstNotNullOfOrNull null
+                val matchesUrl = phProfileUrl != null && (
+                    details.profileUrl.equals(phProfileUrl, ignoreCase = true) ||
+                        entry.resolvedProfileUrl.equals(phProfileUrl, ignoreCase = true)
+                    )
+                val matchesName = phProfileUrl == null && details.name.equals(perfName, ignoreCase = true)
+                if ((matchesUrl || matchesName) &&
+                    details.avatarUrl.isNotBlank() &&
+                    !isLikelyVideoCoverAvatar(details.avatarUrl, scene)
+                ) {
+                    details.avatarUrl.trim()
+                } else {
+                    null
+                }
+            }
+            if (!cachedPhProfileAvatar.isNullOrBlank()) {
+                catalogueNativeAvatarCache[cacheKey] = cachedPhProfileAvatar
+                return cachedPhProfileAvatar
             }
         }
 
@@ -2494,32 +2693,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val perfName = performer.name.trim()
         if (perfName.isBlank()) return null
 
-        val cacheKey = "${if (isPh) "ph" else "xh"}:${performer.id.trim().lowercase()}:${perfName.lowercase()}"
+        val cacheKey = "${if (isPh) "ph" else "xh"}:${performer.id.trim().lowercase(Locale.US)}:${perfName.lowercase(Locale.US)}"
         val cached = catalogueNativeAvatarCache[cacheKey]
-        if (cached != null) return cached.takeIf { it.isNotBlank() }
+        if (!cached.isNullOrBlank()) return cached
+
+        val allowStudioUrlFallback = isSinglePerformerScene(scene)
+        val normalizedTargetName = normalizePerformerMatchName(perfName)
 
         val fetchedUrl: String? = withContext(Dispatchers.IO) {
             runCatching {
                 if (isPh) {
                     val profileUrl = PornhubScraper.extractActorProfileUrl(performer.id)
-                        ?: scene.studioUrl?.takeIf {
-                            it.contains("pornhub.com/", ignoreCase = true) && !it.contains("view_video.php", ignoreCase = true)
+                        ?: if (allowStudioUrlFallback) {
+                            scene.studioUrl?.takeIf { PornhubScraper.isAllowedProfileUrl(it) }
+                        } else {
+                            null
                         }
-                    val feedAvatar = if (!profileUrl.isNullOrBlank()) {
+                    val feedPage = if (!profileUrl.isNullOrBlank()) {
                         PornhubScraper.fetchProfileVideos(
                             profileName = perfName,
                             profileUrl = profileUrl,
                             page = 1
-                        ).profileDetails?.avatarUrl?.trim()?.takeIf { it.isNotBlank() }
+                        )
                     } else {
                         null
                     }
+                    val feedAvatar = feedPage?.profileDetails?.avatarUrl?.trim()
+                        ?.takeIf { it.isNotBlank() && !isLikelyVideoCoverAvatar(it, scene) }
                     feedAvatar ?: PornhubScraper.searchPerformers(perfName)
-                        .firstOrNull { it.avatarUrl.isNotBlank() }
+                        .firstOrNull { candidate ->
+                            val av = candidate.avatarUrl.trim()
+                            av.isNotBlank() &&
+                                !isLikelyVideoCoverAvatar(av, scene) &&
+                                (
+                                    (profileUrl != null && candidate.profileUrl.equals(profileUrl, ignoreCase = true)) ||
+                                        normalizePerformerMatchName(candidate.name) == normalizedTargetName
+                                    )
+                        }
                         ?.avatarUrl
                 } else {
                     val profileUrl = XhamsterCatalogScraper.extractActorProfileUrl(performer.id)
-                        ?: scene.studioUrl?.takeIf { XhamsterCatalogScraper.isAllowedProfileUrl(it) }
+                        ?: if (allowStudioUrlFallback) {
+                            scene.studioUrl?.takeIf { XhamsterCatalogScraper.isAllowedProfileUrl(it) }
+                        } else {
+                            null
+                        }
                     val feedPage = if (!profileUrl.isNullOrBlank()) {
                         XhamsterCatalogScraper.fetchProfileVideos(
                             profileName = perfName,
@@ -2536,12 +2754,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val feedAvatar = feedPage?.profileDetails?.avatarUrl?.trim()
                         ?.takeIf { it.isNotBlank() && it !in pageVideoCovers && !isLikelyVideoCoverAvatar(it, scene) }
                     val searchedAvatar = if (feedAvatar.isNullOrBlank()) {
-                        XhamsterCatalogScraper.searchPerformers(perfName)
-                            .firstOrNull { candidate ->
-                                val av = candidate.avatarUrl.trim()
-                                av.isNotBlank() && av !in pageVideoCovers && !isLikelyVideoCoverAvatar(av, scene)
-                            }
-                            ?.avatarUrl
+                        val candidates = XhamsterCatalogScraper.searchPerformers(perfName)
+                        candidates.firstOrNull { candidate ->
+                            val av = candidate.avatarUrl.trim()
+                            av.isNotBlank() &&
+                                av !in pageVideoCovers &&
+                                !isLikelyVideoCoverAvatar(av, scene) &&
+                                (
+                                    (profileUrl != null && candidate.profileUrl.equals(profileUrl, ignoreCase = true)) ||
+                                        normalizePerformerMatchName(candidate.name) == normalizedTargetName
+                                    )
+                        }?.avatarUrl
                     } else {
                         null
                     }
@@ -2550,10 +2773,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !isStashDbOrJavStashAvatarUrl(it) }
         }
 
-        catalogueNativeAvatarCache[cacheKey] = fetchedUrl.orEmpty()
+        // Only cache verified non-blank avatar URLs so transient network failures can retry later
+        if (!fetchedUrl.isNullOrBlank()) {
+            catalogueNativeAvatarCache[cacheKey] = fetchedUrl
+        }
 
         // Opportunistically backfill stored Saved scene so subsequent renders have zero network wait
         if (!fetchedUrl.isNullOrBlank()) {
+            val targetPerfId = performer.id.trim()
+            fun matchesPerformer(candidate: StashPerformer): Boolean {
+                val candId = candidate.id.trim()
+                return if (targetPerfId.isNotEmpty() && candId.isNotEmpty()) {
+                    candId.equals(targetPerfId, ignoreCase = true)
+                } else {
+                    candidate.name.trim().equals(perfName, ignoreCase = true)
+                }
+            }
             val currentSaved = _savedCatalogScenes.value
             var mutated = false
             val updatedSaved = currentSaved.map { saved ->
@@ -2561,7 +2796,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     saved
                 } else {
                     val newFemale = saved.femalePerformers.map { p ->
-                        if (p.name.equals(perfName, ignoreCase = true) &&
+                        if (matchesPerformer(p) &&
                             (p.imageUrl.isNullOrBlank() || isStashDbOrJavStashAvatarUrl(p.imageUrl))
                         ) {
                             mutated = true
@@ -2571,7 +2806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     val newAll = saved.allPerformers.map { p ->
-                        if (p.name.equals(perfName, ignoreCase = true) &&
+                        if (matchesPerformer(p) &&
                             (p.imageUrl.isNullOrBlank() || isStashDbOrJavStashAvatarUrl(p.imageUrl))
                         ) {
                             mutated = true
@@ -4589,6 +4824,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cardStatusBadgesUseAccent = com.example.ui.components.CardBadgeAccentPreferences.useAccent.value,
             sceneDetailsStageCards = com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled.value,
             sceneDetailsDominantSource = com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource.value.id,
+            sceneDetailsDominantPlayButton = com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled.value,
             sceneDetailsKeepCardPlaying = com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying.value,
             sceneDetailsHidePlayButton = com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton.value,
             sceneDetailsTrailerCapture = com.example.ui.components.SceneDetailsCardStylePreferences.trailerCaptureEnabled.value,
@@ -4859,6 +5095,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         com.example.ui.components.SceneDetailsCardStylePreferences.setDominantColorSource(
             app,
             com.example.ui.components.DominantColorSource.fromId(uiPrefs.sceneDetailsDominantSource)
+        )
+        com.example.ui.components.SceneDetailsCardStylePreferences.setDominantPlayButtonEnabled(
+            app,
+            uiPrefs.sceneDetailsDominantPlayButton
         )
         com.example.ui.components.SceneDetailsCardStylePreferences.setKeepStageCardWhilePlaying(
             app,
@@ -5174,6 +5414,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         links: List<LinkEntity> = allLinks.value
     ): LinkEntity? = com.example.data.util.SceneSavePolicy.findMatchingSavedLink(scene, links)
 
+    private fun isPlatformWatchPagePlaceholderUrl(scene: StashScene, rawUrl: String?): Boolean {
+        val clean = rawUrl?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        val lower = clean.lowercase(Locale.US)
+        if (isPornhubCatalogScene(scene) &&
+            (lower.contains("pornhub.com/view_video", ignoreCase = true) || lower.contains("pornhub.com/embed/", ignoreCase = true))
+        ) {
+            return true
+        }
+        if (isXhamsterCatalogScene(scene) &&
+            XhamsterScraper.isXhamsterUrl(clean) &&
+            (lower.contains("/videos/", ignoreCase = true) || !XhamsterCatalogScraper.isAllowedProfileUrl(clean))
+        ) {
+            return true
+        }
+        return false
+    }
+
     fun getEmbeddedStreamsForScene(
         scene: StashScene,
         links: List<LinkEntity> = allLinks.value,
@@ -5181,10 +5439,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): EmbeddedSceneStreams {
         val sessionEntry = sessionMap[scene.id.trim().lowercase()]
         val dbLink = findSavedLinkForScene(scene, links)
+        val rawDbHdUrl = dbLink?.urlHD.orEmpty()
+        val effectiveDbHdUrl = if (isPlatformWatchPagePlaceholderUrl(scene, rawDbHdUrl)) "" else rawDbHdUrl
         return EmbeddedSceneStreams(
             magnetHD = sessionEntry?.magnetHD?.takeIf { it.isNotBlank() } ?: dbLink?.magnet.orEmpty(),
             magnet4K = sessionEntry?.magnet4K?.takeIf { it.isNotBlank() } ?: dbLink?.magnet4K.orEmpty(),
-            urlHD = sessionEntry?.urlHD?.takeIf { it.isNotBlank() } ?: dbLink?.urlHD.orEmpty(),
+            urlHD = sessionEntry?.urlHD?.takeIf { it.isNotBlank() } ?: effectiveDbHdUrl,
             url4K = sessionEntry?.url4K?.takeIf { it.isNotBlank() } ?: dbLink?.url4K.orEmpty(),
             magnetVR = sessionEntry?.magnetVR?.takeIf { it.isNotBlank() } ?: dbLink?.magnetVR.orEmpty(),
             urlVR = sessionEntry?.urlVR?.takeIf { it.isNotBlank() } ?: dbLink?.urlVR.orEmpty()
@@ -6247,6 +6507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val savedPawchiveCreators = _savedPawchiveCreators.value
         val savedPawchivePosts = _savedPawchivePosts.value
         val savedKanimeItems = _savedKanimeItems.value
+        val watchProgressSnapshot = synchronized(watchProgressLock) { _watchProgressMap.value.toMap() }
         val currentSett = repository.settings.first() ?: settings.value
         com.example.util.DecodedBackupData(
             links = links,
@@ -6263,7 +6524,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settings = currentSett,
             uiPrefs = captureCurrentUiPreferences(),
             historyClearedAtMs = histClearedAt,
-            historyDeletedIds = histTombstones
+            historyDeletedIds = histTombstones,
+            watchProgress = watchProgressSnapshot
         )
     }
 
@@ -6411,6 +6673,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _pendingHistoryDeleteIds.value = emptySet()
                 persistHistoryScenesSync(distinctHistory)
                 persistHistoryTombstonesSync(historyClearedAtMs, historyDeletedTombstones)
+            }
+            if (merged.watchProgress.isNotEmpty() || replaceAll || merged.historyClearedAtMs > 0L || merged.historyDeletedIds.isNotEmpty()) {
+                val (activeClearedAt, activeTombstones) = synchronized(historyStateLock) {
+                    historyClearedAtMs to historyDeletedTombstones.toMap()
+                }
+                val cleanWatchProgress = merged.watchProgress.entries
+                    .mapNotNull { (rawKey, entry) ->
+                        val key = com.example.data.util.WatchProgressPolicy.normalizeSceneKey(rawKey)
+                        if (key.isEmpty() || !com.example.data.util.WatchProgressPolicy.shouldRecord(entry.positionMs, entry.durationMs)) {
+                            null
+                        } else {
+                            val deletedAt = activeTombstones[key] ?: 0L
+                            if (entry.updatedAtMs > 0L && (entry.updatedAtMs <= activeClearedAt || entry.updatedAtMs <= deletedAt)) {
+                                null
+                            } else {
+                                key to entry.copy(positionMs = entry.positionMs.coerceIn(0L, entry.durationMs))
+                            }
+                        }
+                    }
+                    .sortedByDescending { it.second.updatedAtMs }
+                    .take(com.example.data.util.WatchProgressPolicy.MAX_ENTRIES)
+                    .associateTo(LinkedHashMap()) { it.first to it.second }
+                synchronized(watchProgressLock) {
+                    _watchProgressMap.value = cleanWatchProgress
+                }
+                persistWatchProgressSync(cleanWatchProgress, commitSync = true)
             }
             if (merged.savedOnlyhavenCreators.isNotEmpty() || replaceAll) {
                 val cleanOnlyhavenCreators = merged.savedOnlyhavenCreators
@@ -7125,7 +7413,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             savedKanimeItems = cleanData.savedKanimeItems,
             uiPrefs = cleanData.uiPrefs,
             historyClearedAtMs = cleanData.historyClearedAtMs,
-            historyDeletedIds = cleanData.historyDeletedIds
+            historyDeletedIds = cleanData.historyDeletedIds,
+            watchProgress = cleanData.watchProgress
         )
     }
 
@@ -8926,7 +9215,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             savedKanimeItems = cleanData.savedKanimeItems,
             uiPrefs = cleanData.uiPrefs,
             historyClearedAtMs = cleanData.historyClearedAtMs,
-            historyDeletedIds = cleanData.historyDeletedIds
+            historyDeletedIds = cleanData.historyDeletedIds,
+            watchProgress = cleanData.watchProgress
         ).gzipBytes
     }
 
@@ -9805,7 +10095,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     imageCount = obj.optInt("imageCount", 0),
                     favoritedCount = obj.optInt("favoritedCount", 0),
                     savedAt = obj.optLong("savedAt", System.currentTimeMillis() - i * 1000L),
-                    gender = obj.optCleanString("gender")
+                    gender = obj.optCleanString("gender"),
+                    avatarPosX = obj.optDouble("avatarPosX", 50.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f,
+                    avatarPosY = obj.optDouble("avatarPosY", 50.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f,
+                    avatarZoom = obj.optDouble("avatarZoom", 1.0).toFloat().takeIf { it.isFinite() }?.coerceIn(1.0f, 3.0f) ?: 1.0f
                 )
             )
         }
@@ -9829,6 +10122,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             obj.put("favoritedCount", c.favoritedCount)
             obj.put("savedAt", c.savedAt)
             if (c.gender.isNotEmpty()) obj.put("gender", c.gender)
+            if (kotlin.math.abs(c.avatarPosX - 50f) > 0.1f) obj.put("avatarPosX", c.avatarPosX.toDouble())
+            if (kotlin.math.abs(c.avatarPosY - 50f) > 0.1f) obj.put("avatarPosY", c.avatarPosY.toDouble())
+            if (kotlin.math.abs(c.avatarZoom - 1.0f) > 0.01f) obj.put("avatarZoom", c.avatarZoom.toDouble())
             jsonArray.put(obj)
         }
         return jsonArray.toString()
@@ -10007,6 +10303,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             anyChanged
         }
         if (changed) persistSavedOnlyhavenCreators()
+    }
+
+    fun updateOnlyhavenCreator(
+        updated: OnlyhavenCreator,
+        saveIfNotSaved: Boolean = true
+    ) {
+        val sanitized = updated.copy(
+            name = updated.name.trim().ifBlank { updated.displayName.trim() },
+            displayName = updated.displayName.trim().ifBlank { updated.name.trim() },
+            profileUrl = updated.profileUrl.trim(),
+            avatarUrl = updated.avatarUrl.trim(),
+            headerUrl = updated.headerUrl.trim(),
+            avatarPosX = updated.avatarPosX.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f,
+            avatarPosY = updated.avatarPosY.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f,
+            avatarZoom = updated.avatarZoom.takeIf { it.isFinite() }?.coerceIn(1.0f, 3.0f) ?: 1.0f
+        )
+        val idKey = creatorIdentityKey(sanitized)
+        val isPawchive = com.example.network.PawchiveScraper.isPawchiveCreator(sanitized)
+
+        if (isPawchive) {
+            val changed = synchronized(pawchiveCreatorsLock) {
+                val current = _savedPawchiveCreators.value
+                val idx = current.indexOfFirst { creatorIdentityKey(it) == idKey }
+                val updatedList = when {
+                    idx >= 0 -> current.toMutableList().also {
+                        val prev = it[idx]
+                        it[idx] = sanitized.copy(
+                            savedAt = prev.savedAt.takeIf { ts -> ts > 0L } ?: sanitized.savedAt,
+                            postCount = maxOf(prev.postCount, sanitized.postCount),
+                            videoCount = maxOf(prev.videoCount, sanitized.videoCount),
+                            imageCount = maxOf(prev.imageCount, sanitized.imageCount),
+                            favoritedCount = maxOf(prev.favoritedCount, sanitized.favoritedCount)
+                        )
+                    }
+                    saveIfNotSaved -> listOf(sanitized.copy(savedAt = System.currentTimeMillis())) + current
+                    else -> current
+                }
+                if (updatedList !== current) {
+                    if (!pawchiveCreatorsHydratedSignal.isCompleted) {
+                        preHydrationRemovedPawchiveCreatorKeys.remove(idKey)
+                    }
+                    _savedPawchiveCreators.value = updatedList
+                    _savedPawchiveCreatorKeys.value = buildSavedCreatorKeys(updatedList)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (changed) {
+                persistSavedPawchiveCreators()
+                scheduleAutoCloudSync()
+            }
+        } else {
+            val changed = synchronized(onlyhavenCreatorsLock) {
+                val current = _savedOnlyhavenCreators.value
+                val idx = current.indexOfFirst { creatorIdentityKey(it) == idKey }
+                val updatedList = when {
+                    idx >= 0 -> current.toMutableList().also {
+                        val prev = it[idx]
+                        it[idx] = sanitized.copy(
+                            savedAt = prev.savedAt.takeIf { ts -> ts > 0L } ?: sanitized.savedAt,
+                            postCount = maxOf(prev.postCount, sanitized.postCount),
+                            videoCount = maxOf(prev.videoCount, sanitized.videoCount),
+                            imageCount = maxOf(prev.imageCount, sanitized.imageCount),
+                            favoritedCount = maxOf(prev.favoritedCount, sanitized.favoritedCount)
+                        )
+                    }
+                    saveIfNotSaved -> listOf(sanitized.copy(savedAt = System.currentTimeMillis())) + current
+                    else -> current
+                }
+                if (updatedList !== current) {
+                    if (!onlyhavenCreatorsHydratedSignal.isCompleted) {
+                        preHydrationRemovedOnlyhavenCreatorKeys.remove(idKey)
+                    }
+                    _savedOnlyhavenCreators.value = updatedList
+                    _savedCreatorKeys.value = buildSavedCreatorKeys(updatedList)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (changed) {
+                persistSavedOnlyhavenCreators()
+                scheduleAutoCloudSync()
+            }
+        }
+
+        // Keep cached creator details entries aligned immediately
+        val cachePrefix = "${sanitized.service}_${sanitized.id}"
+        for ((k, entry) in onlyhavenCreatorMediaCache.entries) {
+            if (k == cachePrefix || k.startsWith("${cachePrefix}_") || creatorIdentityKey(entry.creator) == idKey) {
+                onlyhavenCreatorMediaCache[k] = entry.copy(creator = sanitized)
+            }
+        }
     }
 
     fun toggleSavePawchiveCreator(creator: OnlyhavenCreator) {
@@ -14631,11 +15021,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val formattedDateStr = enriched.formattedDate.ifBlank {
             PornhubScraper.formatRawPornhubDate(enriched.uploadDateText).second
         }
-        val dateLabel = when {
-            formattedDateStr.isNotBlank() -> formattedDateStr
-            enriched.duration.isNotBlank() -> enriched.duration
-            else -> null
-        }
+        val dateLabel = formattedDateStr.ifBlank { null }
         val sceneId = if (enriched.id.startsWith("ph_", ignoreCase = true)) enriched.id else "ph_${enriched.id}"
         _homePornhubItemsMap[sceneId] = enriched
         StudioTrailerExtractor.seedTrailerCacheIfPresent(
@@ -15614,7 +16000,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAppInForeground(inForeground: Boolean) {
         _isAppInForeground.value = inForeground
         if (inForeground) {
-            suppressNextBackgroundLockCount = 0
+            clearBackgroundLockSuppression()
         }
     }
 
@@ -15771,7 +16157,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         NotificationSyncMetadata.openBatteryOptimizationSettings(getApplication())
     }
 
-    fun toggleSaveActor(performer: StashPerformer) {
+    fun toggleSaveActor(performer: StashPerformer, addAsCatalog: Boolean = true) {
         if (com.example.network.SexMexScraper.isSexMexActorId(performer.id)) {
             toggleSaveSexMexActor(performer)
             return
@@ -15800,7 +16186,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _rawSavedActorCatalogs.update { it - existing.name - cleanName }
                 _savedActorCatalogs.update { it - existing.name - cleanName }
                 _savedCatalogErrors.update { it - "ACTOR:${existing.name}" - "ACTOR:$cleanName" }
+                val catalogKeys = setOf("ACTOR:${existing.name}".lowercase(Locale.US), "ACTOR:$cleanName".lowercase(Locale.US))
+                val currentSett = repository.settings.first() ?: settings.value
+                val nextDisabled = currentSett.disabledCatalogIds.filterNot { it.trim().lowercase(Locale.US) in catalogKeys }
+                if (nextDisabled.size != currentSett.disabledCatalogIds.size) {
+                    val nextSettings = currentSett.copy(disabledCatalogIds = nextDisabled)
+                    repository.updateSettings(nextSettings)
+                    persistStartupSettingsSnapshot(nextSettings)
+                }
             } else {
+                val catalogId = "ACTOR:$cleanName"
+                val catalogKeyLower = catalogId.lowercase(Locale.US)
+                val currentSett = repository.settings.first() ?: settings.value
+                val nextDisabled = if (addAsCatalog) {
+                    currentSett.disabledCatalogIds.filterNot { it.trim().equals(catalogId, ignoreCase = true) }
+                } else {
+                    if (currentSett.disabledCatalogIds.any { it.trim().equals(catalogId, ignoreCase = true) }) {
+                        currentSett.disabledCatalogIds
+                    } else {
+                        currentSett.disabledCatalogIds + catalogId
+                    }
+                }
+                if (nextDisabled != currentSett.disabledCatalogIds) {
+                    val nextSettings = currentSett.copy(disabledCatalogIds = nextDisabled)
+                    repository.updateSettings(nextSettings)
+                    persistStartupSettingsSnapshot(nextSettings)
+                }
+                if (addAsCatalog && _deletedCatalogIds.value.any { it.trim().lowercase(Locale.US) == catalogKeyLower }) {
+                    _deletedCatalogIds.update { ids -> ids.filterNot { it.trim().lowercase(Locale.US) == catalogKeyLower }.toSet() }
+                    persistUiPreferencesToDisk()
+                }
                 val newActor = ActorEntity(
                     id = UUID.randomUUID().toString(),
                     stashDbId = performer.id.takeIf { !it.startsWith("sexmex:", ignoreCase = true) && !it.startsWith("http", ignoreCase = true) },
@@ -15811,7 +16226,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 repository.insertActor(newActor)
                 scheduleOptimizeActorImage(newActor)
-                loadScenesForSavedActor(newActor)
+                if (addAsCatalog) {
+                    loadScenesForSavedActor(newActor)
+                }
             }
             scheduleAutoCloudSync()
         }
@@ -15893,7 +16310,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleSaveStudio(studioId: String?, studioName: String, studioLogo: String? = null, isJavStash: Boolean = false) {
+    fun toggleSaveStudio(
+        studioId: String?,
+        studioName: String,
+        studioLogo: String? = null,
+        isJavStash: Boolean = false,
+        addAsCatalog: Boolean = true
+    ) {
         val cleanName = studioName.trim()
         if (cleanName.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -15916,8 +16339,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _rawSavedStudioCatalogs.update { it - existing.name - cleanName }
                 _savedStudioCatalogs.update { it - existing.name - cleanName }
                 _savedCatalogErrors.update { it - "STUDIO:${existing.name}" - "STUDIO:$cleanName" }
+                val catalogKeys = setOf("STUDIO:${existing.name}".lowercase(Locale.US), "STUDIO:$cleanName".lowercase(Locale.US))
+                val currentSett = repository.settings.first() ?: settings.value
+                val nextDisabled = currentSett.disabledCatalogIds.filterNot { it.trim().lowercase(Locale.US) in catalogKeys }
+                if (nextDisabled.size != currentSett.disabledCatalogIds.size) {
+                    val nextSettings = currentSett.copy(disabledCatalogIds = nextDisabled)
+                    repository.updateSettings(nextSettings)
+                    persistStartupSettingsSnapshot(nextSettings)
+                }
             } else {
+                val catalogId = "STUDIO:$cleanName"
+                val catalogKeyLower = catalogId.lowercase(Locale.US)
                 val currentSettingsSnapshot = repository.getSettingsOnce() ?: settings.value
+                val nextDisabled = if (addAsCatalog) {
+                    currentSettingsSnapshot.disabledCatalogIds.filterNot { it.trim().equals(catalogId, ignoreCase = true) }
+                } else {
+                    if (currentSettingsSnapshot.disabledCatalogIds.any { it.trim().equals(catalogId, ignoreCase = true) }) {
+                        currentSettingsSnapshot.disabledCatalogIds
+                    } else {
+                        currentSettingsSnapshot.disabledCatalogIds + catalogId
+                    }
+                }
+                if (nextDisabled != currentSettingsSnapshot.disabledCatalogIds) {
+                    val nextSettings = currentSettingsSnapshot.copy(disabledCatalogIds = nextDisabled)
+                    repository.updateSettings(nextSettings)
+                    persistStartupSettingsSnapshot(nextSettings)
+                }
+                if (addAsCatalog && _deletedCatalogIds.value.any { it.trim().lowercase(Locale.US) == catalogKeyLower }) {
+                    _deletedCatalogIds.update { ids -> ids.filterNot { it.trim().lowercase(Locale.US) == catalogKeyLower }.toSet() }
+                    persistUiPreferencesToDisk()
+                }
                 val globalConfigHex = com.example.data.local.entity
                     .parseStudioLogoConfigs(currentSettingsSnapshot.studioLogoConfigsJson)[
                     com.example.data.local.entity.normalizeStudioConfigKey(cleanName)
@@ -15939,7 +16390,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 repository.insertStudio(newStudio)
                 reconcileUnreadSubStudioNotifications()
-                loadScenesForSavedStudio(newStudio)
+                if (addAsCatalog) {
+                    loadScenesForSavedStudio(newStudio)
+                }
             }
             scheduleAutoCloudSync()
         }
@@ -17462,80 +17915,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playHomeCatalogScene(scene: StashScene, cardId: String? = null) {
-        val phItem = _homePornhubItemsMap[scene.id]
-        if (phItem != null) {
-            playVideo(
-                rawUrl = phItem.videoUrl,
-                title = phItem.title,
-                cardId = cardId,
-                startInLandscape = cardId == null,
-                pendingHistoryScene = scene
-            )
-            return
-        }
-        if (scene.id.startsWith("ph_", ignoreCase = true) ||
-            scene.studioId.equals("pornhub", ignoreCase = true) ||
-            scene.studioName.equals("PornHub", ignoreCase = true)
-        ) {
-            val phDirectUrl = scene.sceneUrls.firstOrNull {
-                it.url.contains("pornhub.com/view_video", ignoreCase = true) ||
-                    it.url.contains("pornhub.com/embed", ignoreCase = true)
-            }?.url
-                ?: scene.studioUrl?.takeIf {
-                    it.contains("pornhub.com/view_video", ignoreCase = true) ||
-                        it.contains("pornhub.com/embed", ignoreCase = true)
-                }
-                ?: com.example.data.util.SceneSavePolicy.extractPornhubViewKey(scene.id)?.let {
-                    "https://www.pornhub.com/view_video.php?viewkey=$it"
-                }
-                ?: scene.sceneUrls.firstOrNull { it.url.contains("pornhub.com", ignoreCase = true) }?.url
-            if (!phDirectUrl.isNullOrBlank()) {
+        val embeddedStreams = getEmbeddedStreamsForScene(scene)
+        val hasCustomUserStream = embeddedStreams.urlHD.isNotBlank() ||
+            embeddedStreams.url4K.isNotBlank() ||
+            embeddedStreams.urlVR.isNotBlank() ||
+            embeddedStreams.magnetHD.isNotBlank() ||
+            embeddedStreams.magnet4K.isNotBlank() ||
+            embeddedStreams.magnetVR.isNotBlank()
+
+        if (!hasCustomUserStream) {
+            val phItem = _homePornhubItemsMap[scene.id]
+            if (phItem != null) {
                 playVideo(
-                    rawUrl = phDirectUrl,
-                    title = scene.title,
+                    rawUrl = phItem.videoUrl,
+                    title = phItem.title,
                     cardId = cardId,
                     startInLandscape = cardId == null,
                     pendingHistoryScene = scene
                 )
                 return
             }
-        }
-        val xhItem = _homeXhamsterItemsMap[scene.id]
-        if (xhItem != null) {
-            playVideo(
-                rawUrl = xhItem.videoUrl,
-                title = xhItem.title,
-                cardId = cardId,
-                startInLandscape = cardId == null,
-                pendingHistoryScene = scene
-            )
-            return
-        }
-        if (scene.id.startsWith("xh_", ignoreCase = true) ||
-            scene.studioId.equals("xhamster", ignoreCase = true) ||
-            scene.studioName.equals("xHamster", ignoreCase = true)
-        ) {
-            val xhDirectUrl = scene.sceneUrls.firstOrNull {
-                XhamsterScraper.isXhamsterUrl(it.url) && it.url.contains("/videos/", ignoreCase = true)
-            }?.url
-                ?: scene.sceneUrls.firstOrNull { XhamsterScraper.isXhamsterUrl(it.url) }?.url
-                ?: scene.studioUrl?.takeIf {
-                    XhamsterScraper.isXhamsterUrl(it) && it.contains("/videos/", ignoreCase = true)
+            if (isPornhubCatalogScene(scene)) {
+                val phDirectUrl = scene.sceneUrls.firstOrNull {
+                    it.url.contains("pornhub.com/view_video", ignoreCase = true) ||
+                        it.url.contains("pornhub.com/embed", ignoreCase = true)
+                }?.url
+                    ?: scene.studioUrl?.takeIf {
+                        it.contains("pornhub.com/view_video", ignoreCase = true) ||
+                            it.contains("pornhub.com/embed", ignoreCase = true)
+                    }
+                    ?: com.example.data.util.SceneSavePolicy.extractPornhubViewKey(scene.id)?.let {
+                        "https://www.pornhub.com/view_video.php?viewkey=$it"
+                    }
+                    ?: scene.sceneUrls.firstOrNull { it.url.contains("pornhub.com", ignoreCase = true) }?.url
+                if (!phDirectUrl.isNullOrBlank()) {
+                    playVideo(
+                        rawUrl = phDirectUrl,
+                        title = scene.title,
+                        cardId = cardId,
+                        startInLandscape = cardId == null,
+                        pendingHistoryScene = scene
+                    )
+                    return
                 }
-            if (!xhDirectUrl.isNullOrBlank()) {
+            }
+            val xhItem = _homeXhamsterItemsMap[scene.id]
+            if (xhItem != null) {
                 playVideo(
-                    rawUrl = xhDirectUrl,
-                    title = scene.title,
+                    rawUrl = xhItem.videoUrl,
+                    title = xhItem.title,
                     cardId = cardId,
                     startInLandscape = cardId == null,
                     pendingHistoryScene = scene
                 )
                 return
+            }
+            if (isXhamsterCatalogScene(scene)) {
+                val xhDirectUrl = scene.sceneUrls.firstOrNull {
+                    XhamsterScraper.isXhamsterUrl(it.url) && it.url.contains("/videos/", ignoreCase = true)
+                }?.url
+                    ?: scene.sceneUrls.firstOrNull { XhamsterScraper.isXhamsterUrl(it.url) }?.url
+                    ?: scene.studioUrl?.takeIf {
+                        XhamsterScraper.isXhamsterUrl(it) && it.contains("/videos/", ignoreCase = true)
+                    }
+                if (!xhDirectUrl.isNullOrBlank()) {
+                    playVideo(
+                        rawUrl = xhDirectUrl,
+                        title = scene.title,
+                        cardId = cardId,
+                        startInLandscape = cardId == null,
+                        pendingHistoryScene = scene
+                    )
+                    return
+                }
             }
         }
 
         // 1. First check if the scene has embedded or saved stream links (from Scene Details + Bottom Sheet or Add Scene)
-        val embeddedStreams = getEmbeddedStreamsForScene(scene)
         val existingLink = findSavedLinkForScene(scene)
         val hdEmbeddedTarget = embeddedStreams.urlHD.takeIf { it.isNotBlank() }
             ?: embeddedStreams.magnetHD.takeIf { it.isNotBlank() }
@@ -18744,18 +19200,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val diskWatchProgress = com.example.data.util.WatchProgressPolicy.deserialize(
                     prefs.getString(com.example.data.util.WatchProgressPolicy.PREFS_KEY_WATCH_PROGRESS, null)
                 )
-                synchronized(watchProgressLock) {
+                val (activeClearedAt, activeTombstones) = synchronized(historyStateLock) {
+                    historyClearedAtMs to historyDeletedTombstones.toMap()
+                }
+                val reconciledProgressToPersist = synchronized(watchProgressLock) {
                     val currentProgress = _watchProgressMap.value
-                    _watchProgressMap.value = if (currentProgress.isEmpty()) {
-                        diskWatchProgress
-                    } else {
-                        diskWatchProgress + currentProgress
+                    val merged = LinkedHashMap<String, com.example.data.util.WatchProgressEntry>()
+                    fun accept(source: Map<String, com.example.data.util.WatchProgressEntry>) {
+                        for ((rawKey, entry) in source) {
+                            val key = com.example.data.util.WatchProgressPolicy.normalizeSceneKey(rawKey)
+                            if (key.isEmpty() || !com.example.data.util.WatchProgressPolicy.shouldRecord(entry.positionMs, entry.durationMs)) continue
+                            val deletedAt = activeTombstones[key] ?: 0L
+                            if (entry.updatedAtMs > 0L && (entry.updatedAtMs <= activeClearedAt || entry.updatedAtMs <= deletedAt)) continue
+                            val existing = merged[key]
+                            if (existing == null || entry.updatedAtMs > existing.updatedAtMs || (entry.updatedAtMs == existing.updatedAtMs && entry.positionMs > existing.positionMs)) {
+                                merged[key] = entry.copy(positionMs = entry.positionMs.coerceIn(0L, entry.durationMs))
+                            }
+                        }
                     }
+                    accept(diskWatchProgress)
+                    accept(currentProgress)
+                    val capped = if (merged.size > com.example.data.util.WatchProgressPolicy.MAX_ENTRIES) {
+                        merged.entries
+                            .sortedByDescending { it.value.updatedAtMs }
+                            .take(com.example.data.util.WatchProgressPolicy.MAX_ENTRIES)
+                            .associateTo(LinkedHashMap()) { it.key to it.value }
+                    } else {
+                        merged
+                    }
+                    _watchProgressMap.value = capped
+                    if (capped != diskWatchProgress) capped else null
                 }
                 if (needsPersistReconcile) {
                     persistHistoryScenesSync(finalHistory)
                     persistHistoryTombstonesSync(historyClearedAtMs, synchronized(historyStateLock) { historyDeletedTombstones.toMap() })
                 }
+                reconciledProgressToPersist?.let { persistWatchProgressSync(it, commitSync = true) }
                 hydrateHistoryScenesIfNeeded()
             } catch (e: Exception) {
                 android.util.Log.w("MainViewModel", "Failed to load watch history scenes", e)
@@ -18845,15 +19325,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun persistWatchProgressSync(entries: Map<String, com.example.data.util.WatchProgressEntry>) {
+    private fun persistWatchProgressSync(
+        entries: Map<String, com.example.data.util.WatchProgressEntry>,
+        commitSync: Boolean = false
+    ) {
         runCatching {
             val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
-            prefs.edit()
+            val editor = prefs.edit()
                 .putString(
                     com.example.data.util.WatchProgressPolicy.PREFS_KEY_WATCH_PROGRESS,
                     com.example.data.util.WatchProgressPolicy.serialize(entries)
                 )
-                .apply()
+            if (commitSync) {
+                editor.commit()
+            } else {
+                editor.apply()
+            }
         }.onFailure { e ->
             android.util.Log.w("MainViewModel", "Failed to persist watch progress map", e)
         }
@@ -18880,6 +19367,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val clampedPos = positionMs.coerceIn(0L, effectiveDurationMs)
         val nowMs = System.currentTimeMillis()
         var snapshotToPersist: Map<String, com.example.data.util.WatchProgressEntry>? = null
+        var shouldTriggerCloudSync = false
 
         synchronized(watchProgressLock) {
             val currentMap = _watchProgressMap.value
@@ -18888,6 +19376,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!forcePersist && deltaMs < 1_000L && prev != null && prev.durationMs == effectiveDurationMs) {
                 return
             }
+            val changedSecondLevel = prev == null ||
+                (clampedPos / 1000L) != (prev.positionMs / 1000L) ||
+                (effectiveDurationMs / 1000L) != (prev.durationMs / 1000L)
             val updatedMap = LinkedHashMap<String, com.example.data.util.WatchProgressEntry>(currentMap.size + 1)
             updatedMap.putAll(currentMap)
             updatedMap[key] = com.example.data.util.WatchProgressEntry(
@@ -18899,12 +19390,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (forcePersist || (nowMs - lastProgressDiskWriteMs) >= 5_000L) {
                 lastProgressDiskWriteMs = nowMs
                 snapshotToPersist = updatedMap
+                shouldTriggerCloudSync = forcePersist && changedSecondLevel
             }
         }
 
         val toPersist = snapshotToPersist ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            persistWatchProgressSync(toPersist)
+            persistWatchProgressSync(toPersist, commitSync = forcePersist)
+            if (shouldTriggerCloudSync) {
+                scheduleAutoCloudSync()
+            }
         }
     }
 
@@ -19038,7 +19533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tombstonesSnapshot?.let { (clearedAt, map) ->
                 persistHistoryTombstonesSync(clearedAt, map)
             }
-            progressRemovedSnapshot?.let { persistWatchProgressSync(it) }
+            progressRemovedSnapshot?.let { persistWatchProgressSync(it, commitSync = true) }
             scheduleAutoCloudSync()
         }
     }
@@ -19064,7 +19559,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val savedHistory = awaitAndPersistLatestHistoryScenes()
             val savedTombstones = persistHistoryTombstonesSync(clearedAt, emptyMap())
-            persistWatchProgressSync(emptyMap())
+            persistWatchProgressSync(emptyMap(), commitSync = true)
             scheduleAutoCloudSync()
             withContext(Dispatchers.Main) {
                 onComplete(savedHistory && savedTombstones)
@@ -19382,8 +19877,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openHomeCatalogActor(scene: StashScene, performer: StashPerformer? = scene.femalePerformers.firstOrNull()) {
         val phItem = _homePornhubItemsMap[scene.id]
         val isPornhubScene = phItem != null ||
-            scene.studioId.equals("pornhub", ignoreCase = true) ||
-            scene.studioName.equals("PornHub", ignoreCase = true) ||
+            isPornhubCatalogScene(scene) ||
             PornhubScraper.extractActorProfileUrl(performer?.id) != null
         if (isPornhubScene) {
             val targetName = performer?.name?.trim()
@@ -19392,10 +19886,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: phItem?.uploaderName?.takeIf { it.isNotBlank() && !it.equals("PornHub", ignoreCase = true) }
                 ?: scene.femalePerformers.firstOrNull()?.name?.trim()?.takeIf { it.isNotBlank() }
                 ?: "Model"
+            val singlePerformer = isSinglePerformerScene(scene)
+            val fallbackPrefix = when {
+                phItem?.uploaderUrl?.contains("/model/", ignoreCase = true) == true -> "/model/"
+                phItem?.uploaderUrl?.contains("/channels/", ignoreCase = true) == true -> "/channels/"
+                else -> "/pornstar/"
+            }
             val targetUrl = PornhubScraper.extractActorProfileUrl(performer?.id)
                 ?: phItem?.performers?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.profileUrl
-                ?: phItem?.uploaderUrl?.takeIf { it.contains("pornhub.com/", ignoreCase = true) }
-                ?: PornhubScraper.buildSlugProfileUrl(targetName, "/pornstar/")
+                ?: phItem?.uploaderUrl?.takeIf { PornhubScraper.isAllowedProfileUrl(it) }
+                ?: (if (singlePerformer) scene.studioUrl?.takeIf { PornhubScraper.isAllowedProfileUrl(it) } else null)
+                ?: PornhubScraper.buildSlugProfileUrl(targetName, fallbackPrefix)
             val targetAvatar = performer?.imageUrl?.takeIf { it.isNotBlank() }
                 ?: phItem?.performers?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.avatarUrl
             openPornhubPerformer(
@@ -19876,10 +20377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val phItem = _homePornhubItemsMap[scene.id]
                     ?: _homePornhubItemsMap.entries.firstOrNull { it.key.equals(scene.id, ignoreCase = true) }?.value
                 val phDirectUrl = phItem?.videoUrl?.takeIf { it.isNotBlank() }
-                    ?: if (scene.id.startsWith("ph_", ignoreCase = true) ||
-                        scene.studioId.equals("pornhub", ignoreCase = true) ||
-                        scene.studioName.equals("PornHub", ignoreCase = true)
-                    ) {
+                    ?: if (isPornhubCatalogScene(scene)) {
                         scene.sceneUrls.firstOrNull {
                             it.url.contains("pornhub.com/view_video", ignoreCase = true) ||
                                 it.url.contains("pornhub.com/embed", ignoreCase = true)
@@ -19901,10 +20399,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val xhItem = _homeXhamsterItemsMap[scene.id]
                     ?: _homeXhamsterItemsMap.entries.firstOrNull { it.key.equals(scene.id, ignoreCase = true) }?.value
                 val xhDirectUrl = xhItem?.videoUrl?.takeIf { it.isNotBlank() }
-                    ?: if (scene.id.startsWith("xh_", ignoreCase = true) ||
-                        scene.studioId.equals("xhamster", ignoreCase = true) ||
-                        scene.studioName.equals("xHamster", ignoreCase = true)
-                    ) {
+                    ?: if (isXhamsterCatalogScene(scene)) {
                         scene.sceneUrls.firstOrNull {
                             XhamsterScraper.isXhamsterUrl(it.url) && it.url.contains("/videos/", ignoreCase = true)
                         }?.url
@@ -19922,8 +20417,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val embeddedStreams = getEmbeddedStreamsForScene(scene)
                 val existingLink = findSavedLinkForScene(scene)
                 val isManualSavedScene = existingLink != null && existingLink.stashDbId.isNullOrBlank()
+                val rawExistingHdUrl = existingLink?.urlHD?.trim().orEmpty()
+                val nonDuplicateExistingHdUrl = if (
+                    isPlatformWatchPagePlaceholderUrl(scene, rawExistingHdUrl) ||
+                    rawExistingHdUrl.equals(phDirectUrl?.trim(), ignoreCase = true) ||
+                    rawExistingHdUrl.equals(xhDirectUrl?.trim(), ignoreCase = true)
+                ) {
+                    ""
+                } else {
+                    rawExistingHdUrl
+                }
 
-                addOptionIfNew("1080p", "Full HD (1080p)", "Attached Stream", embeddedStreams.urlHD.ifBlank { existingLink?.urlHD.orEmpty() })
+                addOptionIfNew("1080p", "Full HD (1080p)", "Attached Stream", embeddedStreams.urlHD.ifBlank { nonDuplicateExistingHdUrl })
                 addOptionIfNew("1080p", "Full HD (1080p)", "Saved Magnet", embeddedStreams.magnetHD.ifBlank { existingLink?.magnet.orEmpty() })
                 addOptionIfNew("1080p", "Full HD (1080p)", "Saved Torrent", existingLink?.torrentUrlHD)
 

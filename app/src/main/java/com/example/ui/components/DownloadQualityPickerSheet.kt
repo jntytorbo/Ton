@@ -37,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -326,19 +327,27 @@ fun DownloadQualityPickerContent(
                             {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(settingsColors.buttonContainer)
                                         .clickable(role = Role.Button, onClick = backAction)
                                         .testTag("download_sheet_back_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = appIcon(AppIconRole.BACK),
-                                        contentDescription = "Back to Quick Actions",
-                                        tint = settingsColors.textPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(settingsColors.buttonContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.BACK),
+                                            contentDescription = "Back to Quick Actions",
+                                            tint = settingsColors.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -1359,19 +1368,27 @@ private fun AlbumClipPickerContent(
                 {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(colors.buttonContainer)
                             .clickable(role = Role.Button, onClick = onBack)
                             .testTag("album_picker_back_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = appIcon(AppIconRole.BACK),
-                            contentDescription = "Back to Sources",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.buttonContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.BACK),
+                                contentDescription = "Back to Sources",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             } else null,

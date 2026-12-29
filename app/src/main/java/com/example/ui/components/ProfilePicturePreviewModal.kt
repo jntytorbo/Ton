@@ -333,6 +333,7 @@ private fun ProfilePicturePreviewOverlayContent(
     val circleScale = remember { Animatable(PREVIEW_INITIAL_SCALE) }
     var rawDragOffsetY by remember { mutableFloatStateOf(0f) }
     val dragSettleOffsetY = remember { Animatable(0f) }
+    var activeSettleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var isDismissing by remember { mutableStateOf(false) }
 
     val dismissThresholdPx = remember(density) { with(density) { 110.dp.toPx() } }
@@ -418,7 +419,8 @@ private fun ProfilePicturePreviewOverlayContent(
                     triggerDismiss(swipeDirection = dir)
                 } else {
                     rawDragOffsetY = 0f
-                    coroutineScope.launch {
+                    activeSettleJob?.cancel()
+                    activeSettleJob = coroutineScope.launch {
                         dragSettleOffsetY.snapTo(offset)
                         dragSettleOffsetY.animateTo(
                             targetValue = 0f,
@@ -646,6 +648,17 @@ private fun ProfilePicturePreviewOverlayContent(
                     state = draggableState,
                     orientation = Orientation.Vertical,
                     enabled = !isDismissing,
+                    onDragStarted = {
+                        activeSettleJob?.cancel()
+                        activeSettleJob = null
+                        val currentSettle = dragSettleOffsetY.value
+                        if (currentSettle != 0f) {
+                            rawDragOffsetY += currentSettle
+                            coroutineScope.launch {
+                                dragSettleOffsetY.snapTo(0f)
+                            }
+                        }
+                    },
                     onDragStopped = { velocity -> settleAfterDrag(velocity) }
                 )
                 .testTag("profile_picture_preview_modal"),

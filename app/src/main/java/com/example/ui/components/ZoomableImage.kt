@@ -387,23 +387,28 @@ fun ZoomableImage(
                             val maxOffsetX = (containerSize.width * (currentScale - 1f) / 2f).coerceAtLeast(0f)
                             val maxOffsetY = (containerSize.height * (currentScale - 1f) / 2f).coerceAtLeast(0f)
 
-                            val targetX = displayOffsetX + pan.x
+                            val unclampedBaseX = if (overscrollX != 0f) {
+                                (if (overscrollX > 0f) maxOffsetX else -maxOffsetX) + overscrollX
+                            } else {
+                                displayOffsetX
+                            }
+                            val targetX = unclampedBaseX + pan.x
                             val targetY = (displayOffsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
 
                             val finalX = when {
-                                targetX > maxOffsetX -> {
+                                targetX > maxOffsetX && currentOnNavPrev != null -> {
                                     val over = targetX - maxOffsetX
                                     overscrollX = over
                                     maxOffsetX + over * 0.35f
                                 }
-                                targetX < -maxOffsetX -> {
+                                targetX < -maxOffsetX && currentOnNavNext != null -> {
                                     val over = targetX - (-maxOffsetX)
                                     overscrollX = over
                                     -maxOffsetX + over * 0.35f
                                 }
                                 else -> {
                                     overscrollX = 0f
-                                    targetX
+                                    targetX.coerceIn(-maxOffsetX, maxOffsetX)
                                 }
                             }
 
@@ -426,13 +431,11 @@ fun ZoomableImage(
                         val maxOffsetY = (containerSize.height * (finalScale - 1f) / 2f).coerceAtLeast(0f)
                         val overscrollThreshold = (containerSize.width * 0.16f).coerceAtLeast(70f)
                         if (overscrollX > overscrollThreshold && currentOnNavPrev != null) {
-                            animateSettleTo(1f, 0f, 0f) {
-                                currentOnNavPrev?.invoke()
-                            }
+                            currentOnNavPrev?.invoke()
+                            animateSettleTo(1f, 0f, 0f)
                         } else if (overscrollX < -overscrollThreshold && currentOnNavNext != null) {
-                            animateSettleTo(1f, 0f, 0f) {
-                                currentOnNavNext?.invoke()
-                            }
+                            currentOnNavNext?.invoke()
+                            animateSettleTo(1f, 0f, 0f)
                         } else {
                             val clampedX = displayOffsetX.coerceIn(-maxOffsetX, maxOffsetX)
                             val clampedY = displayOffsetY.coerceIn(-maxOffsetY, maxOffsetY)

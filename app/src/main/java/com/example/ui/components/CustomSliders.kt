@@ -63,7 +63,8 @@ fun SleekSlimSlider(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .height(48.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         val widthPx = constraints.maxWidth.toFloat()
@@ -82,16 +83,41 @@ fun SleekSlimSlider(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(usableWidth) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        updateFromX(down.position.x)
+                        var dragLocked = false
+                        var abortedForVerticalScroll = false
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            updateFromX(change.position.x)
+                            if (!change.pressed) {
+                                if (!dragLocked && !abortedForVerticalScroll && !change.isConsumed) {
+                                    change.consume()
+                                    updateFromX(change.position.x)
+                                }
+                                break
+                            }
+                            if (!dragLocked && change.isConsumed) {
+                                abortedForVerticalScroll = true
+                                break
+                            }
+                            if (!dragLocked) {
+                                val dx = kotlin.math.abs(change.position.x - down.position.x)
+                                val dy = kotlin.math.abs(change.position.y - down.position.y)
+                                if (dy > touchSlop * 0.7f && dy > dx * 1.15f) {
+                                    abortedForVerticalScroll = true
+                                    break
+                                }
+                                if (dx > touchSlop * 0.45f && dx >= dy) {
+                                    dragLocked = true
+                                    change.consume()
+                                    updateFromX(change.position.x)
+                                }
+                            } else {
+                                change.consume()
+                                updateFromX(change.position.x)
+                            }
                         }
                     }
                 },
@@ -145,7 +171,7 @@ fun SmoothFluidSlider(
     trackHeight: Dp = 10.dp,
     thumbDiameter: Dp = 22.dp,
     expandedThumbDiameter: Dp = 26.dp,
-    sliderHeight: Dp = 44.dp,
+    sliderHeight: Dp = 48.dp,
     thumbOnlyDrag: Boolean = true,
     testTag: String? = null
 ) {
@@ -214,32 +240,40 @@ fun SmoothFluidSlider(
                             0f
                         }
 
-                        isDragging = true
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (!thumbOnlyDrag) {
-                            updateFromThumbCenter(down.position.x)
-                            down.consume()
-                        }
-
-                        var dragLocked = !thumbOnlyDrag
-                        var didMutate = !thumbOnlyDrag
+                        var dragLocked = false
+                        var abortedForVerticalScroll = false
+                        var didMutate = false
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
-                                if (!dragLocked && change.isConsumed) break
+                                if (!change.pressed) {
+                                    if (!thumbOnlyDrag && !dragLocked && !abortedForVerticalScroll && !change.isConsumed) {
+                                        change.consume()
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        didMutate = true
+                                        updateFromThumbCenter(change.position.x)
+                                    }
+                                    break
+                                }
+                                if (!dragLocked && change.isConsumed) {
+                                    abortedForVerticalScroll = true
+                                    break
+                                }
 
                                 if (!dragLocked) {
                                     val dx = kotlin.math.abs(change.position.x - down.position.x)
                                     val dy = kotlin.math.abs(change.position.y - down.position.y)
 
-                                    if (dy > dx * 1.2f && dy > touchSlop * 0.5f) {
-                                        // User is scrolling vertically; release thumb and let parent scroll
+                                    if (dy > dx * 1.15f && dy > touchSlop * 0.6f) {
+                                        // User is scrolling vertically; let parent scroll cleanly
+                                        abortedForVerticalScroll = true
                                         break
                                     }
-                                    if (dx >= dy && dx > 1.5f) {
+                                    if (dx >= dy && dx > touchSlop * 0.4f) {
                                         dragLocked = true
+                                        isDragging = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                 }
 
@@ -336,7 +370,8 @@ fun GradientSlider(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .height(48.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         val widthPx = constraints.maxWidth.toFloat()
@@ -354,16 +389,41 @@ fun GradientSlider(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(usableWidth) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        updateFromX(down.position.x)
+                        var dragLocked = false
+                        var abortedForVerticalScroll = false
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            updateFromX(change.position.x)
+                            if (!change.pressed) {
+                                if (!dragLocked && !abortedForVerticalScroll && !change.isConsumed) {
+                                    change.consume()
+                                    updateFromX(change.position.x)
+                                }
+                                break
+                            }
+                            if (!dragLocked && change.isConsumed) {
+                                abortedForVerticalScroll = true
+                                break
+                            }
+                            if (!dragLocked) {
+                                val dx = kotlin.math.abs(change.position.x - down.position.x)
+                                val dy = kotlin.math.abs(change.position.y - down.position.y)
+                                if (dy > touchSlop * 0.7f && dy > dx * 1.15f) {
+                                    abortedForVerticalScroll = true
+                                    break
+                                }
+                                if (dx > touchSlop * 0.45f && dx >= dy) {
+                                    dragLocked = true
+                                    change.consume()
+                                    updateFromX(change.position.x)
+                                }
+                            } else {
+                                change.consume()
+                                updateFromX(change.position.x)
+                            }
                         }
                     }
                 },
@@ -600,7 +660,8 @@ fun MultiColorSpectrumSlider(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(32.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .height(48.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         val widthPx = constraints.maxWidth.toFloat()
@@ -618,20 +679,49 @@ fun MultiColorSpectrumSlider(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(usableWidth) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        isDragging = true
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        down.consume()
-                        updateFromX(down.position.x)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            updateFromX(change.position.x)
+                        var dragLocked = false
+                        var abortedForVerticalScroll = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (!dragLocked && !abortedForVerticalScroll && !change.isConsumed) {
+                                        change.consume()
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        updateFromX(change.position.x)
+                                    }
+                                    break
+                                }
+                                if (!dragLocked && change.isConsumed) {
+                                    abortedForVerticalScroll = true
+                                    break
+                                }
+                                if (!dragLocked) {
+                                    val dx = kotlin.math.abs(change.position.x - down.position.x)
+                                    val dy = kotlin.math.abs(change.position.y - down.position.y)
+                                    if (dy > touchSlop * 0.7f && dy > dx * 1.15f) {
+                                        abortedForVerticalScroll = true
+                                        break
+                                    }
+                                    if (dx > touchSlop * 0.45f && dx >= dy) {
+                                        dragLocked = true
+                                        isDragging = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        change.consume()
+                                        updateFromX(change.position.x)
+                                    }
+                                } else {
+                                    change.consume()
+                                    updateFromX(change.position.x)
+                                }
+                            }
+                        } finally {
+                            isDragging = false
                         }
-                        isDragging = false
                     }
                 },
             contentAlignment = Alignment.CenterStart

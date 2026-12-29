@@ -59,6 +59,7 @@ import com.example.ui.components.SettingsCircleIconButton
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsExpandableVisibility
 import com.example.ui.components.SettingsModalBottomSheet
+import com.example.ui.components.SettingsTokens
 import com.example.ui.components.ZoomableImage
 import com.example.ui.components.applyActorZoomAndPan
 import com.example.ui.components.rememberSettingsColors
@@ -125,9 +126,14 @@ fun PhotosetScreen(
             modifier = Modifier.fillMaxSize(),
             containerColor = appScaffoldContainerColor(palette.bg),
             topBar = {
-                val pillLayerColor = remember(palette.bg, palette.cardBg) {
-                    lerp(palette.bg, palette.cardBg, 0.35f)
-                }
+                val showHeaderCircles = com.example.ui.theme.LocalShowHeaderIconCircles.current
+                val settingsColors = rememberSettingsColors()
+                val headerPillColor = settingsColors.buttonContainer
+                val countBadgeBg by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (showHeaderCircles) headerPillColor else Color.Transparent,
+                    animationSpec = com.example.ui.components.AppMotion.DefaultColorSpec,
+                    label = "photoset_count_badge_bg"
+                )
                 Surface(
                     color = palette.surface,
                     tonalElevation = 0.dp,
@@ -138,35 +144,35 @@ fun PhotosetScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            // Left: Back Button (respects Header Icon Circles setting)
+                            // Left: Back Button (uses exact standard app header button layer & obeys Header Icon Circles)
                             SettingsCircleIconButton(
                                 icon = appIcon(AppIconRole.BACK),
                                 contentDescription = "Back",
                                 onClick = onBack,
-                                tint = palette.textPrimary,
-                                containerColor = pillLayerColor,
+                                tint = settingsColors.textPrimary,
+                                colors = settingsColors,
                                 modifier = Modifier.testTag("photoset_back_button")
                             )
 
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
 
-                            // Center: Scene Title + pill layer underneath
+                            // Center: Scene Title (keeps clean standard pill layer in both modes)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(SettingsTokens.TopBarButtonSize)
                                     .clip(CircleShape)
-                                    .background(pillLayerColor)
-                                    .border(1.dp, palette.border.copy(alpha = 0.45f), CircleShape)
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                    .background(headerPillColor)
+                                    .padding(horizontal = 16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = title.ifBlank { "Photoset" },
-                                    color = palette.textPrimary,
+                                    color = settingsColors.textPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -175,15 +181,15 @@ fun PhotosetScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
 
-                            // Right: Total Photos Count + pill layer underneath
+                            // Right: Total Photos Count (transparent when Header Icon Circles is OFF, standard layer when ON)
                             Row(
                                 modifier = Modifier
+                                    .height(SettingsTokens.TopBarButtonSize)
                                     .clip(CircleShape)
-                                    .background(pillLayerColor)
-                                    .border(1.dp, palette.border.copy(alpha = 0.45f), CircleShape)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    .background(countBadgeBg)
+                                    .padding(horizontal = 12.dp)
                                     .testTag("photoset_count_badge"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -191,13 +197,13 @@ fun PhotosetScreen(
                                 Icon(
                                     imageVector = appIcon(AppIconRole.GALLERY),
                                     contentDescription = "Total Photos",
-                                    tint = palette.textPrimary,
-                                    modifier = Modifier.size(14.dp)
+                                    tint = settingsColors.textPrimary,
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = items.size.toString(),
-                                    color = palette.textPrimary,
-                                    fontSize = 12.sp,
+                                    color = settingsColors.textPrimary,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -234,6 +240,7 @@ fun PhotosetScreen(
                     verticalItemSpacing = 10.dp,
                     modifier = Modifier
                         .fillMaxSize()
+                        .elasticOverscroll(staggeredGridState)
                         .testTag("photoset_masonry_grid")
                 ) {
                     itemsIndexed(
@@ -415,6 +422,9 @@ internal fun AnimatedVisibilityScope.PhotosetPreviewOverlay(
     var showOptionsSheet by remember { mutableStateOf(false) }
     var isActressListExpanded by remember { mutableStateOf(false) }
     var adjustTarget by remember { mutableStateOf<PhotosetAdjustActorTarget?>(null) }
+    var pendingUserMediaEdit by remember {
+        mutableStateOf<com.example.ui.components.PendingUserProfileMediaEdit?>(null)
+    }
     val pageErrorMap = remember { mutableStateMapOf<Int, Boolean>() }
 
     fun resolveCurrentPhotoHdUrl(): String {
@@ -519,55 +529,51 @@ internal fun AnimatedVisibilityScope.PhotosetPreviewOverlay(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
         ) {
+            val showHeaderCircles = com.example.ui.theme.LocalShowHeaderIconCircles.current
+            val previewSettingsColors = rememberSettingsColors()
+            val previewIconTint = if (showHeaderCircles) previewSettingsColors.textPrimary else Color.White
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable(onClick = onClose)
-                        .testTag("photoset_preview_close_button"),
-                    contentAlignment = Alignment.Center
-                ) {
+                com.example.ui.components.HeaderActionIconButton(
+                    onClick = onClose,
+                    colors = previewSettingsColors,
+                    modifier = Modifier.testTag("photoset_preview_close_button")
+                ) { iconSize, _ ->
                     Icon(
                         imageVector = appIcon(AppIconRole.CANCEL_CLOSE),
                         contentDescription = "Close Preview",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
+                        tint = previewIconTint,
+                        modifier = Modifier.size(iconSize)
                     )
                 }
 
                 PhotosetPreviewCounterPill(
                     pagerState = pagerState,
-                    totalCount = items.size
+                    totalCount = items.size,
+                    showHeaderCircles = showHeaderCircles,
+                    colors = previewSettingsColors
                 )
 
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable {
-                            isActressListExpanded = false
-                            showOptionsSheet = true
-                        }
-                        .testTag("photoset_preview_more_button"),
-                    contentAlignment = Alignment.Center
-                ) {
+                com.example.ui.components.HeaderActionIconButton(
+                    onClick = {
+                        isActressListExpanded = false
+                        showOptionsSheet = true
+                    },
+                    colors = previewSettingsColors,
+                    modifier = Modifier.testTag("photoset_preview_more_button")
+                ) { iconSize, _ ->
                     Icon(
                         imageVector = appIcon(AppIconRole.MORE_VERT),
                         contentDescription = "Photo Options",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
+                        tint = previewIconTint,
+                        modifier = Modifier.size(iconSize)
                     )
                 }
             }
@@ -739,6 +745,19 @@ internal fun AnimatedVisibilityScope.PhotosetPreviewOverlay(
                                 }
                             }
                         }
+
+                        com.example.ui.components.PreviewUserProfileOptionRows(
+                            viewModel = viewModel,
+                            imageUrl = resolveCurrentPhotoHdUrl(),
+                            colors = settingsColors,
+                            onDismissSheet = {
+                                showOptionsSheet = false
+                                isActressListExpanded = false
+                            },
+                            onLaunchEditor = { edit -> pendingUserMediaEdit = edit },
+                            showLeadingDivider = true,
+                            testTagPrefix = "photoset"
+                        )
                     }
                 }
             }
@@ -806,6 +825,14 @@ internal fun AnimatedVisibilityScope.PhotosetPreviewOverlay(
                 onDeleteCascade = {}
             )
         }
+
+        pendingUserMediaEdit?.let { edit ->
+            com.example.ui.components.UserProfileMediaAdjustSheet(
+                viewModel = viewModel,
+                edit = edit,
+                onDismiss = { pendingUserMediaEdit = null }
+            )
+        }
     }
 }
 
@@ -813,20 +840,29 @@ internal fun AnimatedVisibilityScope.PhotosetPreviewOverlay(
 private fun PhotosetPreviewCounterPill(
     pagerState: PagerState,
     totalCount: Int,
+    showHeaderCircles: Boolean,
+    colors: com.example.ui.components.SettingsColors,
     modifier: Modifier = Modifier
 ) {
+    val bgColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (showHeaderCircles) colors.buttonContainer else Color.Transparent,
+        animationSpec = com.example.ui.components.AppMotion.DefaultColorSpec,
+        label = "photoset_preview_counter_bg"
+    )
+    val textColor = if (showHeaderCircles) colors.textPrimary else Color.White
+
     Box(
         modifier = modifier
+            .height(SettingsTokens.TopBarButtonSize)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.14f))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .background(bgColor)
+            .padding(horizontal = 16.dp)
             .testTag("photoset_preview_counter"),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = "${pagerState.currentPage + 1} / $totalCount",
-            color = Color.White,
+            color = textColor,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold
         )

@@ -1506,14 +1506,23 @@ internal fun InstagramStoryViewer(
             .statusBarsPadding()
             .navigationBarsPadding()
             .pointerInput(onDismiss) {
+                val dismissThresholdPx = 80.dp.toPx()
+                val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                 detectVerticalDragGestures(
-                    onDragStart = { totalDragY = 0f },
+                    onDragStart = {
+                        totalDragY = 0f
+                        velocityTracker.resetTracking()
+                    },
                     onDragEnd = {
-                        if (totalDragY > 180f) onDismiss()
+                        val velY = velocityTracker.calculateVelocity().y
+                        if (totalDragY > dismissThresholdPx || (totalDragY > 24.dp.toPx() && velY > 800f)) {
+                            onDismiss()
+                        }
                         totalDragY = 0f
                     },
                     onDragCancel = { totalDragY = 0f },
-                    onVerticalDrag = { _, dragAmount ->
+                    onVerticalDrag = { change, dragAmount ->
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
                         if (dragAmount > 0f || totalDragY > 0f) {
                             totalDragY = (totalDragY + dragAmount).coerceAtLeast(0f)
                         }
@@ -1696,16 +1705,19 @@ internal fun InstagramStoryViewer(
                                     detectTapGestures(
                                         onPress = {
                                             isPaused = true
-                                            tryAwaitRelease()
-                                            isPaused = false
+                                            try {
+                                                tryAwaitRelease()
+                                            } finally {
+                                                isPaused = false
+                                            }
                                         },
                                         onTap = { offset ->
                                             if (offset.x < size.width * 0.35f) {
                                                 if (currentIndex > 0) {
                                                     rawIndex = currentIndex - 1
+                                                    videoProgress = 0f
+                                                    videoReady = false
                                                 }
-                                                videoProgress = 0f
-                                                videoReady = false
                                             } else {
                                                 advanceStory()
                                             }
@@ -1965,17 +1977,24 @@ internal fun InstagramPostDetailViewer(
             modifier = Modifier
                 .fillMaxWidth()
                 .pointerInput(Unit) {
+                    val dismissThresholdPx = 80.dp.toPx()
+                    val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     detectVerticalDragGestures(
-                        onDragStart = { totalDragY = 0f },
+                        onDragStart = {
+                            totalDragY = 0f
+                            velocityTracker.resetTracking()
+                        },
                         onDragEnd = {
-                            if (totalDragY > 180f && !dismissedByDrag) {
+                            val velY = velocityTracker.calculateVelocity().y
+                            if ((totalDragY > dismissThresholdPx || (totalDragY > 24.dp.toPx() && velY > 800f)) && !dismissedByDrag) {
                                 dismissedByDrag = true
                                 latestOnDismiss()
                             }
                             totalDragY = 0f
                         },
                         onDragCancel = { totalDragY = 0f },
-                        onVerticalDrag = { _, dragAmount ->
+                        onVerticalDrag = { change, dragAmount ->
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                             if (dragAmount > 0f || totalDragY > 0f) {
                                 totalDragY = (totalDragY + dragAmount).coerceAtLeast(0f)
                             }
@@ -2427,17 +2446,24 @@ internal fun InstagramFeedPostBrowser(
             modifier = Modifier
                 .fillMaxWidth()
                 .pointerInput(Unit) {
+                    val dismissThresholdPx = 80.dp.toPx()
+                    val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     detectVerticalDragGestures(
-                        onDragStart = { totalDragY = 0f },
+                        onDragStart = {
+                            totalDragY = 0f
+                            velocityTracker.resetTracking()
+                        },
                         onDragEnd = {
-                            if (totalDragY > 180f && !dismissedByDrag) {
+                            val velY = velocityTracker.calculateVelocity().y
+                            if ((totalDragY > dismissThresholdPx || (totalDragY > 24.dp.toPx() && velY > 800f)) && !dismissedByDrag) {
                                 dismissedByDrag = true
                                 latestOnDismiss()
                             }
                             totalDragY = 0f
                         },
                         onDragCancel = { totalDragY = 0f },
-                        onVerticalDrag = { _, dragAmount ->
+                        onVerticalDrag = { change, dragAmount ->
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                             if (dragAmount > 0f || totalDragY > 0f) {
                                 totalDragY = (totalDragY + dragAmount).coerceAtLeast(0f)
                             }

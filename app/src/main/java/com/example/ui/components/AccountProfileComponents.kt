@@ -1354,8 +1354,7 @@ private fun UrlInputWithPasteRow(
                 trailingIcon = if (value.isNotEmpty() && enabled) {
                     {
                         IconButton(
-                            onClick = onClear,
-                            modifier = Modifier.size(36.dp)
+                            onClick = onClear
                         ) {
                             Icon(
                                 imageVector = appIcon(AppIconRole.CANCEL_CLOSE),

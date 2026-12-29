@@ -930,15 +930,24 @@ fun ActorScreen(
     val effectivePosY = resolvedFraming.posY
     val effectiveZoom = resolvedFraming.zoom
 
-    val onToggleFavoriteActor: () -> Unit = {
-        viewModel.toggleSaveActor(
-            performer.copy(
-                id = matchedActorEntity?.stashDbId ?: resolvedPerformerId.ifBlank { performer.id },
-                name = effectiveDisplayName,
-                imageUrl = effectiveAvatarUrl.ifBlank { performer.imageUrl },
-                isJavStash = isJavStash
-            )
+    var showFollowChoiceSheet by rememberSaveable(actorCacheKey) { mutableStateOf(false) }
+
+    val buildPerformerToSave: () -> StashPerformer = {
+        performer.copy(
+            id = matchedActorEntity?.stashDbId ?: resolvedPerformerId.ifBlank { performer.id },
+            name = effectiveDisplayName,
+            imageUrl = effectiveAvatarUrl.ifBlank { performer.imageUrl },
+            isJavStash = isJavStash
         )
+    }
+
+    val onToggleFavoriteActor: () -> Unit = {
+        val isStashOrJav = !isPornhubMode && !com.example.network.SexMexScraper.isSexMexActorId(performer.id)
+        if (!isFavorited && isStashOrJav) {
+            showFollowChoiceSheet = true
+        } else {
+            viewModel.toggleSaveActor(buildPerformerToSave())
+        }
     }
 
     val onOpenPerformerLink: (StashPerformerLink) -> Unit = { link ->
@@ -1076,6 +1085,7 @@ fun ActorScreen(
                 columns = GridCells.Fixed(2),
                 modifier = Modifier
                     .fillMaxSize()
+                    .elasticOverscroll(gridState)
                     .testTag("actor_scenes_grid"),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 120.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1323,7 +1333,7 @@ fun ActorScreen(
                     label = followLabel,
                     icon = AppIconRole.HEART,
                     isActive = isFavorited,
-                    dismissOnClick = false,
+                    dismissOnClick = !isFavorited && !isPornhubMode && !com.example.network.SexMexScraper.isSexMexActorId(performer.id),
                     testTag = "actor_preview_follow_button",
                     onClick = onToggleFavoriteActor
                 )
@@ -1350,6 +1360,22 @@ fun ActorScreen(
             ),
             actions = previewActions,
             onDismiss = { showAvatarPreview = false }
+        )
+    }
+
+    if (showFollowChoiceSheet) {
+        com.example.ui.components.FollowTargetChoiceSheet(
+            name = effectiveDisplayName,
+            kind = com.example.ui.components.FollowTargetKind.ACTOR,
+            isJavStash = isJavStash,
+            imageUrl = effectiveAvatarUrl,
+            onFollowAndAddCatalog = {
+                viewModel.toggleSaveActor(buildPerformerToSave(), addAsCatalog = true)
+            },
+            onFollowOnly = {
+                viewModel.toggleSaveActor(buildPerformerToSave(), addAsCatalog = false)
+            },
+            onDismissRequest = { showFollowChoiceSheet = false }
         )
     }
 }

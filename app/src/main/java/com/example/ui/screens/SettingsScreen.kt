@@ -380,6 +380,7 @@ fun SettingsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .elasticOverscroll(mainMenuScrollState)
                                     .verticalScroll(mainMenuScrollState)
                                     .padding(top = contentTopPadding, bottom = mainMenuBottomPadding)
                             ) {
@@ -623,6 +624,7 @@ fun SettingsScreen(
                         // PRIVACY HUB & SUB-PAGES
                         // ---------------------------------------------------------
                         SettingsSection.PRIVACY -> {
+                            val autoLockTimeout by viewModel.passcodeAutoLockTimeout.collectAsStateWithLifecycle()
                             SettingsScrollableContainer(
                                 scrollKey = "settings_scroll_${section.name}",
                                 viewModel = viewModel,
@@ -635,6 +637,8 @@ fun SettingsScreen(
                                     betaTestPrivacy = currentSettings.betaTestPrivacy,
                                     onNavigateTo = { navigateToSection(it) },
                                     passcodeHash = currentSettings.passcodeHash,
+                                    autoLockTimeout = autoLockTimeout,
+                                    onAutoLockTimeoutChange = { viewModel.setPasscodeAutoLockTimeout(it) },
                                     onEnablePasscode = { pin -> viewModel.enablePasscode(pin) },
                                     onDisablePasscode = { viewModel.disablePasscode() },
                                     onChangePasscode = { pin -> viewModel.changePasscode(pin) },
@@ -646,6 +650,7 @@ fun SettingsScreen(
                             }
                         }
                         SettingsSection.PRIVACY_APP_LOCK -> {
+                            val autoLockTimeout by viewModel.passcodeAutoLockTimeout.collectAsStateWithLifecycle()
                             SettingsScrollableContainer(
                                 scrollKey = "settings_scroll_${section.name}",
                                 viewModel = viewModel,
@@ -656,6 +661,8 @@ fun SettingsScreen(
                                 SettingsPrivacyAppLockPage(
                                     isPasscodeEnabled = currentSettings.isPasscodeEnabled,
                                     passcodeHash = currentSettings.passcodeHash,
+                                    autoLockTimeout = autoLockTimeout,
+                                    onAutoLockTimeoutChange = { viewModel.setPasscodeAutoLockTimeout(it) },
                                     onEnablePasscode = { pin -> viewModel.enablePasscode(pin) },
                                     onDisablePasscode = { viewModel.disablePasscode() },
                                     onChangePasscode = { pin -> viewModel.changePasscode(pin) },
@@ -910,6 +917,7 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .imePadding()
+                                    .elasticOverscroll(scrollState)
                                     .verticalScroll(scrollState)
                                     .padding(top = contentTopPadding, bottom = subSectionBottomPadding)
                             ) {
@@ -1038,6 +1046,7 @@ private fun SettingsScrollableContainer(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
+            .elasticOverscroll(scrollState)
             .verticalScroll(scrollState)
             .padding(top = contentTopPadding, bottom = contentBottomPadding)
     ) {
@@ -1170,6 +1179,7 @@ private fun SettingsIntegrationsUnifiedContent(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
+            .elasticOverscroll(scrollState)
             .verticalScroll(scrollState)
             .padding(top = contentTopPadding, bottom = contentBottomPadding)
     ) {

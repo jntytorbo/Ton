@@ -275,6 +275,33 @@ object PornhubScraper {
         }
     }
 
+    fun isAllowedProfileUrl(url: String?): Boolean {
+        val clean = url?.trim()?.substringBefore('?')?.substringBefore('#')?.trimEnd('/')?.orEmpty().orEmpty()
+        if (clean.isEmpty() || !clean.contains("pornhub.com/", ignoreCase = true)) return false
+        val lower = clean.lowercase(java.util.Locale.US)
+        if (lower.contains("view_video.php") || lower.contains("/embed/") || lower.contains("/video/search")) {
+            return false
+        }
+        val match = Regex("""https?://(?:[^/]*pornhub\.com)/(pornstar|model|channels|users)/([^/?#]+)""", RegexOption.IGNORE_CASE)
+            .find(clean) ?: return false
+        val slug = match.groupValues[2].trim()
+        return slug.length >= 2 && slug.lowercase(java.util.Locale.US) !in setOf("popular", "trending", "categories", "search", "all")
+    }
+
+    fun extractProfileNameFromUrl(profileUrl: String): String {
+        return profileUrl.trim()
+            .substringBefore('?')
+            .substringBefore('#')
+            .trimEnd('/')
+            .substringAfterLast('/')
+            .replace('-', ' ')
+            .replace('_', ' ')
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part -> part.replaceFirstChar { it.uppercaseChar() } }
+            .ifBlank { "Model" }
+    }
+
     fun buildProfileSortPreferenceKey(profileUrl: String?, profileName: String): String {
         val extracted = extractActorProfileUrl(profileUrl)
             ?: profileUrl?.trim()?.takeIf { it.isNotBlank() }

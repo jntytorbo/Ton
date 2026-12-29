@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,13 +98,15 @@ fun androidx.compose.foundation.layout.BoxScope.SceneCoverTrailerOverlay(
     isMainVideoActive: Boolean = false,
     onActivateTrailer: () -> Unit,
     onDeactivateTrailer: () -> Unit = {},
-    onTrailerShowingChanged: (Boolean) -> Unit = {}
+    onTrailerShowingChanged: (Boolean) -> Unit = {},
+    onTap: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val accent = LocalAccentColor.current
     val isBetaTest = LocalBetaTestPrivacy.current
+    val currentOnTap by rememberUpdatedState(onTap)
 
     val effectiveActivated = isActivated && !isMainVideoActive
 
@@ -445,14 +448,18 @@ fun androidx.compose.foundation.layout.BoxScope.SceneCoverTrailerOverlay(
             }
         }
 
-        // Finger gesture layer to scrub trailer forward or backward
+        // Finger gesture layer to scrub trailer forward/backward or tap to launch full playback
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(5f)
                 .pointerInput(activePlayer, resolvedTrailer?.url) {
+                    val touchSlopPx = viewConfiguration.touchSlop
+                    val horizontalSlopPx = maxOf(touchSlopPx, 10.dp.toPx())
+                    val verticalSlopPx = maxOf(touchSlopPx, 12.dp.toPx())
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.isConsumed) return@awaitEachGesture
                         val boxWidth = size.width.toFloat().coerceAtLeast(1f)
                         val boxHeight = size.height.toFloat().coerceAtLeast(1f)
                         val startedOnBottomBar = down.position.y >= (boxHeight - 28.dp.toPx())
@@ -464,68 +471,72 @@ fun androidx.compose.foundation.layout.BoxScope.SceneCoverTrailerOverlay(
                         val initialPosMs = activePlayer.currentPosition.coerceAtLeast(0L)
                         var lastSeekDispatchMs = 0L
 
-                        if (startedOnBottomBar) {
-                            val dur = activePlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMsState
-                            if (dur > 0L) {
-                                isHorizontalScrub = true
-                                isUserScrubbing = true
-                                val targetFrac = (down.position.x / boxWidth).coerceIn(0f, 1f)
-                                playbackProgress = targetFrac
-                                activePlayer.seekTo((targetFrac * dur).toLong())
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        }
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (!isHorizontalScrub && !isVerticalScroll) {
+                                        if (startedOnBottomBar) {
+                                            val dur = activePlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMsState
+                                            if (dur > 0L) {
+                                                val targetFrac = (change.position.x / boxWidth).coerceIn(0f, 1f)
+                                                playbackProgress = targetFrac
+                                                activePlayer.seekTo((targetFrac * dur).toLong())
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        } else {
+                                            currentOnTap?.invoke()
+                                        }
+                                    }
+                                    break
+                                }
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                break
-                            }
+                                val dx = change.position.x - change.previousPosition.x
+                                val dy = change.position.y - change.previousPosition.y
+                                totalDragX += dx
+                                totalDragY += dy
 
-                            val dx = change.position.x - change.previousPosition.x
-                            val dy = change.position.y - change.previousPosition.y
-                            totalDragX += dx
-                            totalDragY += dy
+                                if (!isHorizontalScrub && !isVerticalScroll) {
+                                    val absX = abs(totalDragX)
+                                    val absY = abs(totalDragY)
+                                    if (absX > horizontalSlopPx && absX > absY * 1.1f) {
+                                        isHorizontalScrub = true
+                                        isUserScrubbing = true
+                                        change.consume()
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (absY > verticalSlopPx && absY > absX) {
+                                        isVerticalScroll = true
+                                    }
+                                }
 
-                            if (!isHorizontalScrub && !isVerticalScroll) {
-                                val absX = abs(totalDragX)
-                                val absY = abs(totalDragY)
-                                if (absX > 12f && absX > absY * 1.1f) {
-                                    isHorizontalScrub = true
-                                    isUserScrubbing = true
+                                if (isHorizontalScrub) {
                                     change.consume()
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                } else if (absY > 18f && absY > absX) {
-                                    isVerticalScroll = true
+                                    val dur = activePlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMsState
+                                    if (dur > 0L) {
+                                        val targetFrac = if (startedOnBottomBar) {
+                                            (change.position.x / boxWidth).coerceIn(0f, 1f)
+                                        } else {
+                                            val startFrac = (initialPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                            (startFrac + (totalDragX / boxWidth)).coerceIn(0f, 1f)
+                                        }
+                                        playbackProgress = targetFrac
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSeekDispatchMs >= 45L) {
+                                            lastSeekDispatchMs = now
+                                            activePlayer.seekTo((targetFrac * dur).toLong())
+                                        }
+                                    }
                                 }
                             }
 
                             if (isHorizontalScrub) {
-                                change.consume()
                                 val dur = activePlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMsState
                                 if (dur > 0L) {
-                                    val targetFrac = if (startedOnBottomBar) {
-                                        (change.position.x / boxWidth).coerceIn(0f, 1f)
-                                    } else {
-                                        val startFrac = (initialPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                                        (startFrac + (totalDragX / boxWidth)).coerceIn(0f, 1f)
-                                    }
-                                    playbackProgress = targetFrac
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastSeekDispatchMs >= 45L) {
-                                        lastSeekDispatchMs = now
-                                        activePlayer.seekTo((targetFrac * dur).toLong())
-                                    }
+                                    activePlayer.seekTo((playbackProgress * dur).toLong())
                                 }
                             }
-                        }
-
-                        if (isHorizontalScrub) {
-                            val dur = activePlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMsState
-                            if (dur > 0L) {
-                                activePlayer.seekTo((playbackProgress * dur).toLong())
-                            }
+                        } finally {
                             isUserScrubbing = false
                         }
                     }

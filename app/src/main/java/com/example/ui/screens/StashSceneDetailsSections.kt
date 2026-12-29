@@ -263,60 +263,60 @@ internal fun SceneDetailsHeroSection(
                     Modifier
                 }
             )
-            .pointerInput(currentScene.id, isThisHeroOccupied, isGlobalPlaybackActive, isTrailerActivated, trailerCaptureEnabled, hidePlayButton) {
-                if (isThisHeroOccupied || isTrailerActivated || (!trailerCaptureEnabled && !hidePlayButton)) return@pointerInput
-                val tapSlopPx = viewConfiguration.touchSlop
-                val horizontalTriggerPx = 10.dp.toPx().coerceAtLeast(tapSlopPx * 0.75f)
-                val verticalTriggerPx = 12.dp.toPx().coerceAtLeast(tapSlopPx * 0.85f)
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var totalDragX = 0f
-                    var totalDragY = 0f
-                    var isHorizontalGesture = false
-                    var isVerticalGesture = false
+            .let { baseModifier ->
+                val currentIsTrailerActivated by rememberUpdatedState(isTrailerActivated)
+                baseModifier.pointerInput(currentScene.id, isThisHeroOccupied, isGlobalPlaybackActive, trailerCaptureEnabled, hidePlayButton) {
+                    if (isThisHeroOccupied || (!trailerCaptureEnabled && !hidePlayButton)) return@pointerInput
+                    val tapSlopPx = viewConfiguration.touchSlop
+                    val horizontalTriggerPx = 10.dp.toPx().coerceAtLeast(tapSlopPx * 0.75f)
+                    val verticalTriggerPx = 12.dp.toPx().coerceAtLeast(tapSlopPx * 0.85f)
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (currentIsTrailerActivated) return@awaitEachGesture
+                        var totalDragX = 0f
+                        var totalDragY = 0f
+                        var isHorizontalGesture = false
+                        var isVerticalGesture = false
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
-                        if (!change.pressed) {
-                            if (
-                                hidePlayButton &&
-                                !isHorizontalGesture &&
-                                !isVerticalGesture &&
-                                kotlin.math.abs(totalDragX) < tapSlopPx &&
-                                kotlin.math.abs(totalDragY) < tapSlopPx
-                            ) {
-                                isTrailerActivated = false
-                                isTrailerShowing = false
-                                viewModel.playHomeCatalogScene(currentScene, cardId = detailsCardId)
-                            }
-                            break
-                        }
-
-                        val deltaX = change.position.x - change.previousPosition.x
-                        val deltaY = change.position.y - change.previousPosition.y
-                        totalDragX += deltaX
-                        totalDragY += deltaY
-
-                        if (!isHorizontalGesture && !isVerticalGesture) {
-                            val absX = kotlin.math.abs(totalDragX)
-                            val absY = kotlin.math.abs(totalDragY)
-                            if (trailerCaptureEnabled && !isGlobalPlaybackActive && absX > horizontalTriggerPx && absX > absY * 1.15f) {
-                                isHorizontalGesture = true
-                                change.consume()
-                                if (!isTrailerActivated) {
-                                    isTrailerActivated = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (!change.pressed) {
+                                if (
+                                    hidePlayButton &&
+                                    !isHorizontalGesture &&
+                                    !isVerticalGesture &&
+                                    kotlin.math.abs(totalDragX) < tapSlopPx &&
+                                    kotlin.math.abs(totalDragY) < tapSlopPx
+                                ) {
+                                    isTrailerActivated = false
+                                    isTrailerShowing = false
+                                    viewModel.playHomeCatalogScene(currentScene, cardId = detailsCardId)
                                 }
-                            } else if (absY > verticalTriggerPx && absY > absX) {
-                                isVerticalGesture = true
+                                break
                             }
-                        } else if (isHorizontalGesture) {
-                            change.consume()
-                            if (trailerCaptureEnabled && !isGlobalPlaybackActive && !isTrailerActivated && kotlin.math.abs(totalDragX) > horizontalTriggerPx) {
-                                isTrailerActivated = true
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+                            val deltaX = change.position.x - change.previousPosition.x
+                            val deltaY = change.position.y - change.previousPosition.y
+                            totalDragX += deltaX
+                            totalDragY += deltaY
+
+                            if (!isHorizontalGesture && !isVerticalGesture) {
+                                val absX = kotlin.math.abs(totalDragX)
+                                val absY = kotlin.math.abs(totalDragY)
+                                if (trailerCaptureEnabled && !isGlobalPlaybackActive && absX > horizontalTriggerPx && absX > absY * 1.15f) {
+                                    isHorizontalGesture = true
+                                    change.consume()
+                                    if (!isTrailerActivated) {
+                                        isTrailerActivated = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                } else if (absY > verticalTriggerPx && absY > absX) {
+                                    isVerticalGesture = true
+                                }
+                            } else if (isHorizontalGesture) {
+                                change.consume()
                             }
                         }
                     }
@@ -340,13 +340,31 @@ internal fun SceneDetailsHeroSection(
                 },
                 onTrailerShowingChanged = { showing ->
                     isTrailerShowing = showing && !isGlobalPlaybackActive
-                }
+                },
+                onTap = if (hidePlayButton) {
+                    {
+                        isTrailerActivated = false
+                        isTrailerShowing = false
+                        viewModel.playHomeCatalogScene(currentScene, cardId = detailsCardId)
+                    }
+                } else null
             )
         }
 
         if (!isThisHeroOccupied) {
             val pornhubHdCoverState = LocalPornhubHdCoverState.current
             val hdHeroOverride = pornhubHdCoverState.rememberHdCover(currentScene, enabled = isPornhubScene)
+            var localPornhubCoverFile by remember(currentScene.id, isPornhubScene) {
+                mutableStateOf(
+                    if (isPornhubScene) com.example.util.PornhubCoverCache.getCachedCoverFileInMemory(context, currentScene.id)
+                    else null
+                )
+            }
+            LaunchedEffect(currentScene.id, isPornhubScene) {
+                if (isPornhubScene && localPornhubCoverFile == null) {
+                    localPornhubCoverFile = com.example.util.PornhubCoverCache.resolveCachedCoverFile(context, currentScene.id)
+                }
+            }
             val scenePrimaryHeroUrl = currentScene.coverUrl?.trim().orEmpty()
             val primaryHeroUrl = hdHeroOverride?.takeIf { it.isNotBlank() } ?: scenePrimaryHeroUrl
             val fallbackHeroUrl = remember(primaryHeroUrl, scenePrimaryHeroUrl, currentScene.fallbackCoverUrl) {
@@ -358,14 +376,30 @@ internal fun SceneDetailsHeroSection(
             var useHeroFallback by remember(currentScene.id, primaryHeroUrl, fallbackHeroUrl) {
                 mutableStateOf(false)
             }
+            var useLocalPornhubFile by remember(currentScene.id, primaryHeroUrl, fallbackHeroUrl) {
+                mutableStateOf(false)
+            }
+            var requestedPornhubRefresh by remember(currentScene.id, primaryHeroUrl) {
+                mutableStateOf(false)
+            }
             val coverUrl = if (useHeroFallback && fallbackHeroUrl.isNotEmpty()) {
                 fallbackHeroUrl
             } else {
                 primaryHeroUrl.ifEmpty { fallbackHeroUrl }
             }
+            val hasDiskHeroFallback = isPornhubScene && localPornhubCoverFile != null && (useLocalPornhubFile || coverUrl.isEmpty())
+            val effectiveHeroModel: Any? = when {
+                hasDiskHeroFallback -> localPornhubCoverFile
+                coverUrl.isNotEmpty() -> coverUrl
+                else -> null
+            }
 
-            val heroMemCacheKey = remember(coverUrl) {
-                if (coverUrl.isNotEmpty()) "hero_$coverUrl" else ""
+            val heroMemCacheKey = remember(coverUrl, hasDiskHeroFallback) {
+                when {
+                    hasDiskHeroFallback -> "hero_local_${currentScene.id}"
+                    coverUrl.isNotEmpty() -> "hero_$coverUrl"
+                    else -> ""
+                }
             }
             val isHeroInMemCache = remember(context, heroMemCacheKey) {
                 heroMemCacheKey.isNotEmpty() &&
@@ -382,14 +416,14 @@ internal fun SceneDetailsHeroSection(
             var lastLoadedCoverUrl by remember(currentScene.id) {
                 mutableStateOf<String?>(null)
             }
-            var isHeroImageLoaded by remember(currentScene.id, coverUrl) {
+            var isHeroImageLoaded by remember(currentScene.id, coverUrl, hasDiskHeroFallback) {
                 mutableStateOf((hasHeroLoadedOnce && lastLoadedCoverUrl == coverUrl) || isHeroInMemCache)
             }
-            var isHeroImageFailed by remember(currentScene.id, coverUrl) {
+            var isHeroImageFailed by remember(currentScene.id, coverUrl, hasDiskHeroFallback) {
                 mutableStateOf(false)
             }
 
-            var wasHeroCacheHit by remember(currentScene.id, coverUrl) {
+            var wasHeroCacheHit by remember(currentScene.id, coverUrl, hasDiskHeroFallback) {
                 mutableStateOf(isHeroInMemCache)
             }
             val heroReveal = com.example.ui.components.rememberSceneCoverRevealState(
@@ -400,7 +434,7 @@ internal fun SceneDetailsHeroSection(
             )
             val currentHeroRevealAlpha by androidx.compose.runtime.rememberUpdatedState(heroReveal.alpha)
             LaunchedEffect(isHeroImageLoaded, isHeroImageFailed, coverUrl) {
-                if (isHeroImageLoaded && !isHeroImageFailed && coverUrl.isNotEmpty()) {
+                if (isHeroImageLoaded && !isHeroImageFailed && (coverUrl.isNotEmpty() || hasDiskHeroFallback)) {
                     if (lastLoadedCoverUrl != coverUrl || !hasHeroLoadedOnce) {
                         androidx.compose.runtime.snapshotFlow { currentHeroRevealAlpha }.first { it >= 0.995f }
                         lastLoadedCoverUrl = coverUrl
@@ -411,7 +445,7 @@ internal fun SceneDetailsHeroSection(
 
             val showHeroShimmer = !isTrailerShowing && !hasHeroLoadedOnce && (
                 !isHeroCoverReady ||
-                    (coverUrl.isNotEmpty() && !isHeroImageFailed && heroReveal.alpha < 0.99f)
+                    (effectiveHeroModel != null && !isHeroImageFailed && heroReveal.alpha < 0.99f)
                 )
 
             if (showHeroShimmer) {
@@ -424,21 +458,23 @@ internal fun SceneDetailsHeroSection(
                 )
             }
 
-            if (isHeroCoverReady && coverUrl.isNotEmpty()) {
+            if (isHeroCoverReady && effectiveHeroModel != null) {
                 val previousHeroKey = lastLoadedCoverUrl?.takeIf { it.isNotBlank() && it != coverUrl }
-                val heroCoverRequest = remember(coverUrl, previousHeroKey, context, currentScene.isJavStash) {
+                val heroCoverRequest = remember(effectiveHeroModel, heroMemCacheKey, previousHeroKey, context, currentScene.isJavStash) {
                     ImageRequest.Builder(context)
-                        .data(coverUrl)
+                        .data(effectiveHeroModel)
                         .size(1280, if (currentScene.isJavStash) 860 else 720)
                         .precision(coil.size.Precision.INEXACT)
                         .allowHardware(true)
-                        .memoryCacheKey("hero_$coverUrl")
+                        .memoryCacheKey(heroMemCacheKey.ifEmpty { null })
                         .apply {
                             if (previousHeroKey != null) {
                                 placeholderMemoryCacheKey("hero_$previousHeroKey")
                             }
+                            if (effectiveHeroModel is String) {
+                                diskCacheKey(effectiveHeroModel)
+                            }
                         }
-                        .diskCacheKey(coverUrl)
                         .crossfade(false)
                         .build()
                 }
@@ -454,8 +490,14 @@ internal fun SceneDetailsHeroSection(
                         isHeroImageFailed = false
                     },
                     onError = {
+                        if (isPornhubScene && !requestedPornhubRefresh) {
+                            requestedPornhubRefresh = true
+                            pornhubHdCoverState.onRequestHdCover?.invoke(currentScene)
+                        }
                         if (!useHeroFallback && fallbackHeroUrl.isNotEmpty() && fallbackHeroUrl != coverUrl) {
                             useHeroFallback = true
+                        } else if (isPornhubScene && !useLocalPornhubFile && localPornhubCoverFile != null) {
+                            useLocalPornhubFile = true
                         } else {
                             isHeroImageFailed = true
                         }
@@ -535,21 +577,11 @@ internal fun SceneDetailsHeroSection(
                         rawStudioName,
                         isParentCustomized
                     ) {
-                        val fallbackPlatformLogo = when {
-                            isPornhubScene ||
-                                rawStudioName.equals("PornHub", ignoreCase = true) ||
-                                currentScene.studioId.equals("pornhub", ignoreCase = true) ->
-                                com.example.network.PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
-                            isXhamsterScene ||
-                                rawStudioName.equals("xHamster", ignoreCase = true) ||
-                                currentScene.studioId.equals("xhamster", ignoreCase = true) ->
-                                com.example.network.XhamsterCatalogScraper.XHAMSTER_LOGO_URL
-                            rawStudioName.equals("SexMex", ignoreCase = true) ||
-                                currentScene.studioId.equals("sexmex", ignoreCase = true) ||
-                                currentScene.id.contains("sexmex", ignoreCase = true) ->
-                                com.example.network.SexMexScraper.SEXMEX_LOGO_URL
-                            else -> null
-                        }
+                        val fallbackPlatformLogo = com.example.network.resolvePlatformStudioLogoUrl(
+                            scene = currentScene,
+                            isPornhubScene = isPornhubScene,
+                            isXhamsterScene = isXhamsterScene
+                        )
                         if (isParentCustomized) {
                             landscapeLogoState.studioLogosByName[parentKey]
                                 ?: com.example.network.StashDbApiService.getCachedStudioLogo(currentScene.parentStudioName.orEmpty())
@@ -777,18 +809,25 @@ internal fun SceneDetailsHeroSection(
 @Composable
 internal fun SceneDetailsDescriptionSection(
     rawDetails: String?,
-    isPornhubScene: Boolean,
+    isPlatformVideoScene: Boolean,
     translateDescriptions: Boolean,
-    descriptionTargetLang: String
+    descriptionTargetLang: String,
+    headingColor: Color? = null,
+    textColor: Color? = null,
+    mutedTextColor: Color? = null,
+    actionColor: Color? = null
 ) {
     val context = LocalContext.current
     val palette = LocalVaultPalette.current
     val accent = LocalAccentColor.current
+    val resolvedHeadingColor = headingColor ?: palette.textPrimary
+    val resolvedBodyColor = textColor ?: palette.textSecondary
+    val resolvedMutedColor = mutedTextColor ?: palette.textMuted
+    val resolvedActionColor = actionColor ?: accent
 
-    val storyDetails = remember(rawDetails, isPornhubScene) {
+    val storyDetails = remember(rawDetails) {
         val rawStoryDetails = rawDetails?.trim().orEmpty()
         if (
-            isPornhubScene ||
             rawStoryDetails.isBlank() ||
             rawStoryDetails.equals("null", ignoreCase = true) ||
             rawStoryDetails.equals("undefined", ignoreCase = true) ||
@@ -804,23 +843,23 @@ internal fun SceneDetailsDescriptionSection(
         }
     }
 
-    var lastNonEmptyStory by remember(isPornhubScene) { mutableStateOf(storyDetails) }
-    if (!isPornhubScene && storyDetails.isNotEmpty() && lastNonEmptyStory != storyDetails) {
+    var lastNonEmptyStory by remember(isPlatformVideoScene) { mutableStateOf(storyDetails) }
+    if (storyDetails.isNotEmpty() && lastNonEmptyStory != storyDetails) {
         lastNonEmptyStory = storyDetails
     }
 
-    if (isPornhubScene) {
+    if (isPlatformVideoScene && storyDetails.isEmpty() && lastNonEmptyStory.isEmpty()) {
         Spacer(modifier = Modifier.height(22.dp))
         Text(
             text = stringResource(R.string.scene_details_description_heading),
-            color = palette.textPrimary,
+            color = resolvedHeadingColor,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.scene_details_description_unavailable),
-            color = palette.textMuted,
+            color = resolvedMutedColor,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.testTag("scene_details_description_unavailable")
@@ -869,7 +908,7 @@ internal fun SceneDetailsDescriptionSection(
                     ) {
                         Text(
                             text = stringResource(R.string.scene_details_description_heading),
-                            color = palette.textPrimary,
+                            color = resolvedHeadingColor,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -912,7 +951,7 @@ internal fun SceneDetailsDescriptionSection(
                                 if (isTranslatingStory) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
-                                        color = palette.textPrimary,
+                                        color = resolvedHeadingColor,
                                         strokeWidth = 1.8.dp
                                     )
                                 } else {
@@ -926,7 +965,7 @@ internal fun SceneDetailsDescriptionSection(
                                         } else {
                                             stringResource(R.string.scene_details_translate_cd)
                                         },
-                                        tint = if (isShowingTranslatedStory) palette.textPrimary else palette.textSecondary,
+                                        tint = if (isShowingTranslatedStory) resolvedHeadingColor else resolvedBodyColor,
                                         modifier = Modifier.size(21.dp)
                                     )
                                 }
@@ -948,9 +987,9 @@ internal fun SceneDetailsDescriptionSection(
                         }
                     }
                     val storyLayoutDirection = if (isRtlStory) LayoutDirection.Rtl else LayoutDirection.Ltr
-                    val storyTextStyle = remember(palette.textSecondary, isRtlStory) {
+                    val storyTextStyle = remember(resolvedBodyColor, isRtlStory) {
                         androidx.compose.ui.text.TextStyle(
-                            color = palette.textSecondary,
+                            color = resolvedBodyColor,
                             fontSize = 14.sp,
                             lineHeight = 22.sp,
                             textDirection = if (isRtlStory) TextDirection.Rtl else TextDirection.Ltr,
@@ -1029,7 +1068,7 @@ internal fun SceneDetailsDescriptionSection(
                                         } else {
                                             stringResource(R.string.scene_details_show_more)
                                         },
-                                        color = accent,
+                                        color = resolvedActionColor,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier
@@ -1054,19 +1093,25 @@ internal fun SceneDetailsPhotosetSection(
     viewModel: MainViewModel,
     currentScene: StashScene,
     photosetItems: List<ViperPhotosetItem>,
-    isPornhubScene: Boolean,
+    isPlatformVideoScene: Boolean,
     highQualityJavPhotoset: Boolean,
     isBetaTest: Boolean,
     onOpenFullGallery: () -> Unit,
     onOpenPhotoIndex: (Int) -> Unit,
     useStageCardsStyle: Boolean = false,
-    stageIsLight: Boolean = false
+    stageIsLight: Boolean = false,
+    headingColor: Color? = null,
+    actionColor: Color? = null,
+    dominantChipColor: Color? = null,
+    dominantBorderColor: Color? = null
 ) {
     val palette = LocalVaultPalette.current
     val accent = LocalAccentColor.current
+    val resolvedHeadingColor = headingColor ?: palette.textPrimary
+    val resolvedActionColor = actionColor ?: accent
 
     AnimatedVisibility(
-        visible = !isPornhubScene && photosetItems.isNotEmpty(),
+        visible = !isPlatformVideoScene && photosetItems.isNotEmpty(),
         enter = AppMotion.DefaultExpandVertically,
         exit = AppMotion.DefaultShrinkVertically
     ) {
@@ -1099,7 +1144,7 @@ internal fun SceneDetailsPhotosetSection(
                 ) {
                     Text(
                         text = stringResource(R.string.scene_details_photoset_heading),
-                        color = palette.textPrimary,
+                        color = resolvedHeadingColor,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1107,27 +1152,33 @@ internal fun SceneDetailsPhotosetSection(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(
-                                if (useStageCardsStyle) {
-                                    SceneStageCardTokens.pillBackgroundColor(stageIsLight)
-                                } else {
-                                    accent.copy(alpha = 0.14f)
+                                when {
+                                    useStageCardsStyle -> SceneStageCardTokens.pillBackgroundColor(stageIsLight)
+                                    dominantChipColor != null -> dominantChipColor.copy(alpha = 0.90f)
+                                    else -> accent.copy(alpha = 0.14f)
                                 }
                             )
                             .then(
-                                if (useStageCardsStyle) {
-                                    Modifier.border(
+                                when {
+                                    useStageCardsStyle -> Modifier.border(
                                         width = 1.dp,
                                         color = SceneStageCardTokens.pillBorderColor(stageIsLight),
                                         shape = CircleShape
                                     )
-                                } else {
-                                    Modifier
+                                    dominantBorderColor != null -> Modifier.border(
+                                        width = 1.dp,
+                                        color = dominantBorderColor,
+                                        shape = CircleShape
+                                    )
+                                    else -> Modifier
                                 }
                             )
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         val pillCountColor = when {
                             useStageCardsStyle && !stageIsLight -> Color.White
+                            useStageCardsStyle && stageIsLight -> resolvedHeadingColor
+                            dominantChipColor != null -> resolvedHeadingColor
                             isAppLightTheme() || accent.luminance() > 0.35f -> accent
                             else -> palette.textPrimary
                         }
@@ -1142,7 +1193,7 @@ internal fun SceneDetailsPhotosetSection(
 
                 Text(
                     text = stringResource(R.string.scene_details_photoset_view_all),
-                    color = accent,
+                    color = resolvedActionColor,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
@@ -1250,6 +1301,20 @@ internal fun SceneDetailsPhotosetSection(
  * Isolated Performers section collecting `allActors` locally and building a single ActorLookupIndex
  * for the entire row instead of rebuilding it for every performer card.
  */
+private fun resolveCatalogueNativeMatchingActor(
+    savedActor: com.example.data.local.entity.ActorEntity?
+): com.example.data.local.entity.ActorEntity? {
+    if (savedActor == null) return null
+    val hasNonStashCustomUrl = savedActor.imageUrl.trim().isNotEmpty() &&
+        !com.example.network.isStashDbOrJavStashAvatarUrl(savedActor.imageUrl)
+    val hasCustomFraming = savedActor.imagePositionX != ActorPhotoFraming.DEFAULT_POS_X ||
+        savedActor.imagePositionY != ActorPhotoFraming.DEFAULT_POS_Y ||
+        savedActor.imageZoom != ActorPhotoFraming.DEFAULT_ZOOM
+    if (hasNonStashCustomUrl) return savedActor
+    if (hasCustomFraming) return savedActor.copy(imageUrl = "")
+    return null
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SceneDetailsPerformersSection(
@@ -1264,9 +1329,13 @@ internal fun SceneDetailsPerformersSection(
     stashDbApiKey: String,
     onRequestUnfollowPerformer: (StashPerformer) -> Unit,
     headingColor: Color? = null,
-    nameColor: Color? = null
+    nameColor: Color? = null,
+    avatarBgColor: Color? = null,
+    avatarBorderColor: Color? = null
 ) {
     if (allPerformers.isEmpty()) return
+
+    var pendingFollowPerformer by remember(currentScene.id) { mutableStateOf<Pair<StashPerformer, String>?>(null) }
 
     val context = LocalContext.current
     val palette = LocalVaultPalette.current
@@ -1363,7 +1432,11 @@ internal fun SceneDetailsPerformersSection(
                     name = cleanedName.ifBlank { perf.name }
                 )
             }
-            val matchingActor = if (isCatalogueNativeAvatarScene) null else savedActorMatch
+            val matchingActor = if (isCatalogueNativeAvatarScene) {
+                resolveCatalogueNativeMatchingActor(savedActorMatch)
+            } else {
+                savedActorMatch
+            }
             val isPerformerSavedInFavorites = savedActorMatch != null
             val savedCustomAvatar = matchingActor?.imageUrl?.trim()?.takeIf { it.isNotEmpty() }
             var resolvedStashAvatar by remember(perfKey, isCatalogueNativeAvatarScene) {
@@ -1462,8 +1535,8 @@ internal fun SceneDetailsPerformersSection(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(CircleShape)
-                            .background(palette.cardBg)
-                            .border(1.5.dp, palette.border.copy(alpha = 0.5f), CircleShape)
+                            .background(avatarBgColor ?: palette.cardBg)
+                            .border(1.5.dp, avatarBorderColor ?: palette.border.copy(alpha = 0.5f), CircleShape)
                             .combinedClickable(
                                 interactionSource = performerAvatarInteraction,
                                 indication = null,
@@ -1570,7 +1643,7 @@ internal fun SceneDetailsPerformersSection(
                                     } else {
                                         perf
                                     }
-                                    viewModel.toggleSaveActor(performerToSave)
+                                    pendingFollowPerformer = performerToSave to performerDisplayName
                                 }
                             },
                             testTag = if (isPerformerSavedInFavorites) {
@@ -1634,7 +1707,11 @@ internal fun SceneDetailsPerformersSection(
                 name = cleanedName.ifBlank { previewPerf.name }
             )
         }
-        val matchingActor = if (isCatalogueNativeAvatarScene) null else savedActorMatch
+        val matchingActor = if (isCatalogueNativeAvatarScene) {
+            resolveCatalogueNativeMatchingActor(savedActorMatch)
+        } else {
+            savedActorMatch
+        }
         val isPerformerSavedInFavorites = savedActorMatch != null
         val fallbackAvatarUrl = remember(previewPerf.id, previewPerf.imageUrl, isCatalogueNativeAvatarScene) {
             if (isCatalogueNativeAvatarScene) {
@@ -1665,7 +1742,7 @@ internal fun SceneDetailsPerformersSection(
                         label = followLabel,
                         icon = AppIconRole.HEART,
                         isActive = isPerformerSavedInFavorites,
-                        dismissOnClick = isPerformerSavedInFavorites,
+                        dismissOnClick = true,
                         testTag = "profile_preview_follow_button",
                         onClick = {
                             if (isPerformerSavedInFavorites) {
@@ -1676,7 +1753,7 @@ internal fun SceneDetailsPerformersSection(
                                 } else {
                                     previewPerf
                                 }
-                                viewModel.toggleSaveActor(performerToSave)
+                                pendingFollowPerformer = performerToSave to displayPerfName
                             }
                         }
                     )
@@ -1716,6 +1793,22 @@ internal fun SceneDetailsPerformersSection(
             onDismiss = { previewPerformerKey = null }
         )
     }
+
+    pendingFollowPerformer?.let { (perfToSave, displayName) ->
+        com.example.ui.components.FollowTargetChoiceSheet(
+            name = displayName,
+            kind = com.example.ui.components.FollowTargetKind.ACTOR,
+            isJavStash = perfToSave.isJavStash,
+            imageUrl = perfToSave.imageUrl,
+            onFollowAndAddCatalog = {
+                viewModel.toggleSaveActor(perfToSave, addAsCatalog = true)
+            },
+            onFollowOnly = {
+                viewModel.toggleSaveActor(perfToSave, addAsCatalog = false)
+            },
+            onDismissRequest = { pendingFollowPerformer = null }
+        )
+    }
 }
 
 /**
@@ -1733,7 +1826,14 @@ internal fun SceneDetailsStudioSectionContainer(
     javstashApiKey: String,
     sharedResolvedPrimaryLogoUrl: String?,
     onPrimaryLogoResolved: (String?) -> Unit,
-    onRequestUnfollowStudio: (studioId: String?, studioName: String, isJavStash: Boolean) -> Unit
+    onRequestUnfollowStudio: (studioId: String?, studioName: String, isJavStash: Boolean) -> Unit,
+    headingColor: Color? = null,
+    labelColor: Color? = null,
+    nameColor: Color? = null,
+    dividerColor: Color? = null,
+    fallbackCardBgColor: Color? = null,
+    fallbackBorderColor: Color? = null,
+    initialsAccentColor: Color? = null
 ) {
     val primaryStudioName = remember(currentScene.studioName, currentScene.studioId, currentScene.id) {
         currentScene.studioName?.trim().orEmpty().ifEmpty {
@@ -1764,6 +1864,9 @@ internal fun SceneDetailsStudioSectionContainer(
     var bgEditStudioName by rememberSaveable(currentScene.id) { mutableStateOf<String?>(null) }
     var bgEditLogoUrl by rememberSaveable(currentScene.id) { mutableStateOf<String?>(null) }
     var bgEditIsSexMex by rememberSaveable(currentScene.id) { mutableStateOf(false) }
+    var pendingFollowStudio by remember(currentScene.id) {
+        mutableStateOf<PendingFollowStudioTarget?>(null)
+    }
 
     Spacer(modifier = Modifier.height(24.dp))
     val studioApiKey = if (currentScene.isJavStash) {
@@ -1784,16 +1887,70 @@ internal fun SceneDetailsStudioSectionContainer(
         studioManualBgMap = studioManualBgMap,
         sharedResolvedPrimaryLogoUrl = sharedResolvedPrimaryLogoUrl,
         onPrimaryLogoResolved = onPrimaryLogoResolved,
+        headingColor = headingColor,
+        labelColor = labelColor,
+        nameColor = nameColor,
+        dividerColor = dividerColor,
+        fallbackCardBgColor = fallbackCardBgColor,
+        fallbackBorderColor = fallbackBorderColor,
+        initialsAccentColor = initialsAccentColor,
         onOpenPrimaryStudio = {
             when {
-                primaryStudioName.equals("PornHub", ignoreCase = true) ||
-                    currentScene.studioId.equals("pornhub", ignoreCase = true) ||
-                    currentScene.id.startsWith("ph_", ignoreCase = true) ->
-                    viewModel.navigateTo(ScreenState.PornhubFeed)
-                primaryStudioName.equals("xHamster", ignoreCase = true) ||
-                    currentScene.studioId.equals("xhamster", ignoreCase = true) ||
-                    currentScene.id.startsWith("xh_", ignoreCase = true) ->
-                    viewModel.navigateTo(ScreenState.XhamsterFeed)
+                com.example.network.isPornhubCatalogScene(currentScene) ||
+                    primaryStudioName.equals("PornHub", ignoreCase = true) -> {
+                    val studioProfileUrl = currentScene.studioUrl?.trim()
+                        ?.takeIf { com.example.network.PornhubScraper.isAllowedProfileUrl(it) }
+                    if (studioProfileUrl != null) {
+                        val targetName = if (primaryStudioName.isNotBlank() &&
+                            !primaryStudioName.equals("PornHub", ignoreCase = true)
+                        ) {
+                            primaryStudioName
+                        } else {
+                            com.example.network.PornhubScraper.extractProfileNameFromUrl(studioProfileUrl)
+                        }
+                        viewModel.openPornhubPerformer(
+                            StashPerformer(
+                                id = com.example.network.PornhubScraper.buildActorProfilePerformerId(studioProfileUrl),
+                                name = targetName,
+                                gender = "FEMALE",
+                                isJavStash = false
+                            )
+                        )
+                    } else {
+                        viewModel.navigateTo(ScreenState.PornhubFeed)
+                    }
+                }
+                com.example.network.isXhamsterCatalogScene(currentScene) ||
+                    primaryStudioName.equals("xHamster", ignoreCase = true) -> {
+                    val studioProfileUrl = currentScene.studioUrl?.trim()
+                        ?.takeIf { com.example.network.XhamsterCatalogScraper.isAllowedProfileUrl(it) }
+                    if (studioProfileUrl != null) {
+                        val slugName = studioProfileUrl.substringAfterLast('/')
+                            .replace('-', ' ')
+                            .replace('_', ' ')
+                            .split(' ')
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ") { part -> part.replaceFirstChar { it.uppercaseChar() } }
+                            .ifBlank { primaryStudioName.ifBlank { "Profile" } }
+                        val targetName = if (primaryStudioName.isNotBlank() &&
+                            !primaryStudioName.equals("xHamster", ignoreCase = true)
+                        ) {
+                            primaryStudioName
+                        } else {
+                            slugName
+                        }
+                        viewModel.openXhamsterPerformer(
+                            StashPerformer(
+                                id = com.example.network.XhamsterCatalogScraper.buildActorProfilePerformerId(studioProfileUrl),
+                                name = targetName,
+                                gender = "FEMALE",
+                                isJavStash = false
+                            )
+                        )
+                    } else {
+                        viewModel.navigateTo(ScreenState.XhamsterFeed)
+                    }
+                }
                 else -> viewModel.openHomeCatalogStudio(currentScene)
             }
         },
@@ -1812,10 +1969,43 @@ internal fun SceneDetailsStudioSectionContainer(
             bgEditIsSexMex = isSexMexLogo
         },
         onToggleSaveStudio = { id, name, logo, isJav ->
-            viewModel.toggleSaveStudio(id, name, logo, isJav)
+            pendingFollowStudio = PendingFollowStudioTarget(
+                studioId = id,
+                studioName = name,
+                logoUrl = logo,
+                isJavStash = isJav
+            )
         },
         onUnfollowStudio = onRequestUnfollowStudio
     )
+
+    pendingFollowStudio?.let { target ->
+        com.example.ui.components.FollowTargetChoiceSheet(
+            name = target.studioName,
+            kind = com.example.ui.components.FollowTargetKind.STUDIO,
+            isJavStash = target.isJavStash,
+            imageUrl = target.logoUrl,
+            onFollowAndAddCatalog = {
+                viewModel.toggleSaveStudio(
+                    studioId = target.studioId,
+                    studioName = target.studioName,
+                    studioLogo = target.logoUrl,
+                    isJavStash = target.isJavStash,
+                    addAsCatalog = true
+                )
+            },
+            onFollowOnly = {
+                viewModel.toggleSaveStudio(
+                    studioId = target.studioId,
+                    studioName = target.studioName,
+                    studioLogo = target.logoUrl,
+                    isJavStash = target.isJavStash,
+                    addAsCatalog = false
+                )
+            },
+            onDismissRequest = { pendingFollowStudio = null }
+        )
+    }
 
     bgEditStudioName?.let { editName ->
         StudioLogoBackgroundDialog(
@@ -1839,6 +2029,13 @@ internal fun SceneDetailsStudioSectionContainer(
     }
 }
 
+private data class PendingFollowStudioTarget(
+    val studioId: String?,
+    val studioName: String,
+    val logoUrl: String?,
+    val isJavStash: Boolean
+)
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun SceneDetailsTagsSection(
@@ -1846,12 +2043,14 @@ internal fun SceneDetailsTagsSection(
     onTagClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     sceneId: String = "",
+    tagsClickable: Boolean = true,
     useStageCardsStyle: Boolean = false,
     stageIsLight: Boolean = false,
     headingColor: Color? = null,
     dominantCardColor: Color? = null,
     dominantChipColor: Color? = null,
-    dominantContentColor: Color? = null
+    dominantContentColor: Color? = null,
+    dominantBorderColor: Color? = null
 ) {
     val cleanTags = remember(tags) {
         tags.map { it.trim() }
@@ -1884,14 +2083,26 @@ internal fun SceneDetailsTagsSection(
         label = "scene_tags_chevron_rotation"
     )
 
-    val targetChipBg = dominantChipColor ?: settingsColors.buttonContainer
-    val targetChipText = dominantContentColor ?: settingsColors.textPrimary
-    val targetToggleBg = if (dominantChipColor != null && dominantContentColor != null) {
-        androidx.compose.ui.graphics.lerp(dominantChipColor, dominantContentColor, 0.14f)
-    } else {
-        colorScheme.primaryContainer
+    val targetChipBg = when {
+        useStageCardsStyle -> SceneStageCardTokens.pillBackgroundColor(stageIsLight)
+        dominantChipColor != null -> dominantChipColor
+        else -> settingsColors.buttonContainer
     }
-    val targetToggleText = dominantContentColor ?: colorScheme.onPrimaryContainer
+    val targetChipText = when {
+        useStageCardsStyle && !stageIsLight -> Color.White
+        useStageCardsStyle && stageIsLight -> dominantContentColor ?: settingsColors.textPrimary
+        else -> dominantContentColor ?: settingsColors.textPrimary
+    }
+    val targetToggleBg = when {
+        useStageCardsStyle -> SceneStageCardTokens.pillBackgroundColor(stageIsLight)
+        dominantChipColor != null && dominantContentColor != null ->
+            androidx.compose.ui.graphics.lerp(dominantChipColor, dominantContentColor, 0.14f)
+        else -> colorScheme.primaryContainer
+    }
+    val targetToggleText = when {
+        useStageCardsStyle && !stageIsLight -> Color.White
+        else -> dominantContentColor ?: colorScheme.onPrimaryContainer
+    }
     val targetCardBg = dominantCardColor ?: settingsColors.cardContainer
     val chipBgColor by animateColorAsState(
         targetValue = targetChipBg,
@@ -1918,8 +2129,25 @@ internal fun SceneDetailsTagsSection(
         animationSpec = AppMotion.DefaultColorSpec,
         label = "scene_tags_card_bg"
     )
-    val subtleDividerColor = chipTextColor.copy(alpha = 0.08f)
-    val cardShape = RoundedCornerShape(22.dp)
+    val subtleDividerColor = if (useStageCardsStyle) {
+        SceneStageCardTokens.borderColor(stageIsLight)
+    } else {
+        chipTextColor.copy(alpha = 0.08f)
+    }
+    val cardShape = if (useStageCardsStyle) {
+        RoundedCornerShape(SceneStageCardTokens.CornerRadius)
+    } else {
+        RoundedCornerShape(22.dp)
+    }
+    val chipBorderMod = if (useStageCardsStyle) {
+        Modifier.border(
+            width = 1.dp,
+            color = SceneStageCardTokens.pillBorderColor(stageIsLight),
+            shape = CircleShape
+        )
+    } else {
+        Modifier
+    }
 
     val cardContent: @Composable () -> Unit = {
         Column(
@@ -1953,10 +2181,12 @@ internal fun SceneDetailsTagsSection(
                                 .combinedClickable(
                                     interactionSource = tagInteraction,
                                     indication = null,
-                                    role = Role.Button,
+                                    role = if (tagsClickable) Role.Button else null,
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onTagClick(tagName)
+                                        if (tagsClickable) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTagClick(tagName)
+                                        }
                                     },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1973,15 +2203,28 @@ internal fun SceneDetailsTagsSection(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .pressSpring(
-                                        interactionSource = tagInteraction,
-                                        pressedScale = 0.94f
+                                    .then(
+                                        if (tagsClickable) {
+                                            Modifier.pressSpring(
+                                                interactionSource = tagInteraction,
+                                                pressedScale = 0.94f
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
                                     )
                                     .clip(CircleShape)
                                     .background(chipBgColor)
-                                    .indication(
-                                        interactionSource = tagInteraction,
-                                        indication = LocalIndication.current
+                                    .then(chipBorderMod)
+                                    .then(
+                                        if (tagsClickable) {
+                                            Modifier.indication(
+                                                interactionSource = tagInteraction,
+                                                indication = LocalIndication.current
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
                                     )
                                     .padding(horizontal = 13.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
@@ -2045,6 +2288,7 @@ internal fun SceneDetailsTagsSection(
                                 )
                                 .clip(CircleShape)
                                 .background(toggleBgColor)
+                                .then(chipBorderMod)
                                 .indication(
                                     interactionSource = toggleInteraction,
                                     indication = LocalIndication.current
@@ -2086,12 +2330,13 @@ internal fun SceneDetailsTagsSection(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(chipBgColor.copy(alpha = 0.85f))
+                    .then(chipBorderMod)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = cleanTags.size.toString(),
-                    color = chipTextColor.copy(alpha = 0.82f),
+                    color = chipTextColor.copy(alpha = 0.88f),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
@@ -2103,7 +2348,31 @@ internal fun SceneDetailsTagsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(cardShape)
-                .background(cardBgColor)
+                .then(
+                    if (useStageCardsStyle) {
+                        Modifier
+                            .background(brush = SceneStageCardTokens.cardBrush(stageIsLight))
+                            .border(
+                                width = SceneStageCardTokens.BorderWidth,
+                                color = SceneStageCardTokens.borderColor(stageIsLight),
+                                shape = cardShape
+                            )
+                    } else {
+                        Modifier
+                            .background(cardBgColor)
+                            .then(
+                                if (dominantBorderColor != null) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = dominantBorderColor,
+                                        shape = cardShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    }
+                )
                 .testTag("scene_details_tags_card")
         ) {
             cardContent()
@@ -2122,6 +2391,13 @@ private fun SceneStudioHierarchySection(
     studioManualBgMap: Map<String, String>,
     sharedResolvedPrimaryLogoUrl: String?,
     onPrimaryLogoResolved: (String?) -> Unit,
+    headingColor: Color? = null,
+    labelColor: Color? = null,
+    nameColor: Color? = null,
+    dividerColor: Color? = null,
+    fallbackCardBgColor: Color? = null,
+    fallbackBorderColor: Color? = null,
+    initialsAccentColor: Color? = null,
     onOpenPrimaryStudio: () -> Unit,
     onOpenParentStudio: (parentId: String?, parentName: String) -> Unit,
     onLongPressStudioLogo: (studioName: String, logoUrl: String?, isSexMex: Boolean) -> Unit,
@@ -2129,6 +2405,10 @@ private fun SceneStudioHierarchySection(
     onUnfollowStudio: (studioId: String?, studioName: String, isJavStash: Boolean) -> Unit
 ) {
     val palette = LocalVaultPalette.current
+    val resolvedHeadingColor = headingColor ?: palette.textPrimary
+    val resolvedLabelColor = labelColor ?: palette.textSecondary
+    val resolvedNameColor = nameColor ?: palette.textPrimary
+    val resolvedDividerColor = dividerColor ?: palette.border.copy(alpha = 0.42f)
     val latestSharedPrimaryLogo by rememberUpdatedState(sharedResolvedPrimaryLogoUrl)
 
     var resolvedParentName by remember(scene.id, scene.parentStudioName) {
@@ -2137,11 +2417,25 @@ private fun SceneStudioHierarchySection(
     var resolvedParentId by remember(scene.id, scene.parentStudioId) {
         mutableStateOf(scene.parentStudioId?.trim())
     }
-    val isPornhubScene = remember(scene.id, scene.studioId, primaryStudioName) {
+    val isPornhubScene = remember(
+        scene.id,
+        scene.studioId,
+        scene.studioName,
+        scene.studioUrl,
+        scene.sceneUrls,
+        primaryStudioName
+    ) {
         com.example.network.StudioTrailerExtractor.isPornhubScene(scene) ||
             primaryStudioName.equals("PornHub", ignoreCase = true)
     }
-    val isXhamsterScene = remember(scene.id, scene.studioId, primaryStudioName) {
+    val isXhamsterScene = remember(
+        scene.id,
+        scene.studioId,
+        scene.studioName,
+        scene.studioUrl,
+        scene.sceneUrls,
+        primaryStudioName
+    ) {
         com.example.network.isXhamsterCatalogScene(scene) ||
             primaryStudioName.equals("xHamster", ignoreCase = true)
     }
@@ -2150,11 +2444,11 @@ private fun SceneStudioHierarchySection(
             scene.studioLogo?.trim()?.takeIf { it.isNotEmpty() }
                 ?: sharedResolvedPrimaryLogoUrl?.trim()?.takeIf { it.isNotEmpty() }
                 ?: com.example.network.StashDbApiService.getCachedStudioLogo(primaryStudioName)
-                ?: when {
-                    isPornhubScene -> com.example.network.PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
-                    isXhamsterScene -> com.example.network.XhamsterCatalogScraper.XHAMSTER_LOGO_URL
-                    else -> null
-                }
+                ?: com.example.network.resolvePlatformStudioLogoUrl(
+                    scene = scene,
+                    isPornhubScene = isPornhubScene,
+                    isXhamsterScene = isXhamsterScene
+                )
         )
     }
     LaunchedEffect(sharedResolvedPrimaryLogoUrl) {
@@ -2172,7 +2466,16 @@ private fun SceneStudioHierarchySection(
 
     val studioSectionSettledState = com.example.ui.components.LocalScreenTransitionSettledState.current
 
-    LaunchedEffect(scene.id, primaryStudioName, scene.studioId, isPornhubScene, isXhamsterScene) {
+    LaunchedEffect(
+        scene.id,
+        primaryStudioName,
+        scene.studioId,
+        scene.studioName,
+        scene.studioUrl,
+        scene.sceneUrls,
+        isPornhubScene,
+        isXhamsterScene
+    ) {
         if (isPornhubScene) {
             if (primaryLogoUrl.isNullOrBlank()) {
                 primaryLogoUrl = com.example.network.PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
@@ -2247,7 +2550,7 @@ private fun SceneStudioHierarchySection(
     ) {
         Text(
             text = stringResource(R.string.scene_details_studio_heading),
-            color = palette.textPrimary,
+            color = resolvedHeadingColor,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold
         )
@@ -2272,10 +2575,14 @@ private fun SceneStudioHierarchySection(
             }
             SceneStudioItem(
                 label = stringResource(R.string.scene_details_studio_heading),
-                labelColor = palette.textSecondary,
+                labelColor = resolvedLabelColor,
+                nameColor = resolvedNameColor,
                 studioName = primaryStudioName,
                 logoUrl = primaryLogoUrl,
                 manualBgColorHex = studioManualBgMap[normalizeStudioConfigKey(primaryStudioName)],
+                fallbackCardBgColor = fallbackCardBgColor,
+                fallbackBorderColor = fallbackBorderColor,
+                initialsAccentColor = initialsAccentColor,
                 isSexMex = isPrimarySexMex,
                 isBetaTest = isBetaTest,
                 isStashDbOrJavStashScene = isStashDbOrJavStashScene,
@@ -2299,7 +2606,7 @@ private fun SceneStudioHierarchySection(
                     modifier = Modifier
                         .width(1.dp)
                         .height(44.dp)
-                        .background(palette.border.copy(alpha = 0.42f))
+                        .background(resolvedDividerColor)
                 )
 
                 val isParentSexMex = resolvedParentName.equals("SexMex", ignoreCase = true)
@@ -2315,10 +2622,14 @@ private fun SceneStudioHierarchySection(
                 }
                 SceneStudioItem(
                     label = stringResource(R.string.scene_details_studio_part_of),
-                    labelColor = palette.textSecondary,
+                    labelColor = resolvedLabelColor,
+                    nameColor = resolvedNameColor,
                     studioName = resolvedParentName,
                     logoUrl = parentLogoUrl,
                     manualBgColorHex = studioManualBgMap[normalizeStudioConfigKey(resolvedParentName)],
+                    fallbackCardBgColor = fallbackCardBgColor,
+                    fallbackBorderColor = fallbackBorderColor,
+                    initialsAccentColor = initialsAccentColor,
                     isSexMex = isParentSexMex,
                     isBetaTest = isBetaTest,
                     isStashDbOrJavStashScene = isStashDbOrJavStashScene,
@@ -2348,9 +2659,13 @@ private fun SceneStudioHierarchySection(
 private fun SceneStudioItem(
     label: String,
     labelColor: Color,
+    nameColor: Color,
     studioName: String,
     logoUrl: String?,
     manualBgColorHex: String?,
+    fallbackCardBgColor: Color? = null,
+    fallbackBorderColor: Color? = null,
+    initialsAccentColor: Color? = null,
     isSexMex: Boolean,
     isBetaTest: Boolean,
     isStashDbOrJavStashScene: Boolean,
@@ -2378,11 +2693,11 @@ private fun SceneStudioItem(
         fallbackDrawableRes = if (cleanLogoUrl.isNullOrBlank() && isSexMex) R.drawable.ic_sexmex else null,
         manualBgColorHex = manualBgColorHex
     )
-    val circleBgColor = if (hasVisualLogo) bgResolution.color else palette.cardBg
+    val circleBgColor = if (hasVisualLogo) bgResolution.color else (fallbackCardBgColor ?: palette.cardBg)
     val circleBorderColor = if (hasVisualLogo) {
         if (isLight) Color.Black.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.55f)
     } else {
-        palette.border.copy(alpha = 0.5f)
+        fallbackBorderColor ?: palette.border.copy(alpha = 0.5f)
     }
 
     val rowInteractionSource = remember { MutableInteractionSource() }
@@ -2470,7 +2785,7 @@ private fun SceneStudioItem(
                         }
                         Text(
                             text = initials,
-                            color = accent,
+                            color = initialsAccentColor ?: accent,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -2511,7 +2826,7 @@ private fun SceneStudioItem(
             )
             Text(
                 text = studioName,
-                color = palette.textPrimary,
+                color = nameColor,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,

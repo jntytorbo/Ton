@@ -767,7 +767,7 @@ fun SavedScreen(
                             modifier = Modifier.testTag("saved_screen_direct_play_button")
                         ) { iconSize, _ ->
                             Icon(
-                                imageVector = appIcon(AppIconRole.RADAR),
+                                imageVector = appIcon(AppIconRole.RADAR_WAVES),
                                 contentDescription = stringResource(R.string.saved_screen_direct_play_cd),
                                 tint = palette.textPrimary,
                                 modifier = Modifier.size(iconSize)
@@ -977,6 +977,7 @@ fun SavedScreen(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier
                             .fillMaxSize()
+                            .elasticOverscroll(modeGridState)
                             .testTag("saved_scenes_grid"),
                         contentPadding = PaddingValues(
                             start = 14.dp,

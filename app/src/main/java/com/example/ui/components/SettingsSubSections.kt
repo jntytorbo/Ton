@@ -187,7 +187,7 @@ fun SettingsDisplaySection(
     onShowKanimeCatalogIconsChange: (Boolean) -> Unit = {},
     showSavedPerformerHeartBadge: Boolean = true,
     onShowSavedPerformerHeartBadgeChange: (Boolean) -> Unit = {},
-    showHeaderIconCircles: Boolean = false,
+    showHeaderIconCircles: Boolean = true,
     onShowHeaderIconCirclesChange: (Boolean) -> Unit = {},
     logoOnDetails: Boolean = true,
     onLogoOnDetailsChange: (Boolean) -> Unit = {},
@@ -271,7 +271,7 @@ fun SettingsDisplaySection(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = "Header Icon Circles",
+                    title = stringResource(id = R.string.settings_header_circles_title),
                     trailing = {
                         AppSwitch(
                             checked = showHeaderIconCircles,
@@ -550,109 +550,6 @@ fun SettingsDisplaySection(
                         )
                     },
                     onClick = { onHighQualityJavPhotosetChange(!highQualityJavPhotoset) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SettingsPrivacySection(
-    modifier: Modifier = Modifier,
-    betaTestPrivacy: Boolean,
-    onBetaTestPrivacyChange: (Boolean) -> Unit,
-    isPasscodeEnabled: Boolean,
-    passcodeHash: String,
-    onEnablePasscode: (String) -> Unit,
-    onDisablePasscode: () -> Unit,
-    onChangePasscode: (String) -> Unit
-) {
-    var activeDialogMode by remember { mutableStateOf<PasscodeDialogMode?>(null) }
-
-    if (activeDialogMode != null) {
-        PasscodeSetupDialog(
-            mode = activeDialogMode!!,
-            storedHash = passcodeHash,
-            onSuccess = { newPin ->
-                when (activeDialogMode) {
-                    PasscodeDialogMode.SETUP_NEW -> {
-                        if (newPin != null) onEnablePasscode(newPin)
-                    }
-                    PasscodeDialogMode.VERIFY_TO_DISABLE -> {
-                        onDisablePasscode()
-                    }
-                    PasscodeDialogMode.CHANGE_OLD, PasscodeDialogMode.CHANGE_NEW -> {
-                        if (newPin != null) onChangePasscode(newPin)
-                    }
-                    null -> {}
-                }
-                activeDialogMode = null
-            },
-            onDismiss = { activeDialogMode = null }
-        )
-    }
-
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
-    ) {
-        // App Security & Lock Section
-        Column {
-            SettingsSectionHeader(text = "App Security")
-            GroupedCard {
-                SettingsRow(
-                    title = "App Passcode Lock",
-                    imageVector = appIcon(if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN),
-                    trailing = {
-                        AppSwitch(
-                            checked = isPasscodeEnabled,
-                            onCheckedChange = { enable ->
-                                activeDialogMode = if (enable) {
-                                    PasscodeDialogMode.SETUP_NEW
-                                } else {
-                                    PasscodeDialogMode.VERIFY_TO_DISABLE
-                                }
-                            },
-                            modifier = Modifier.testTag("app_passcode_switch")
-                        )
-                    },
-                    onClick = {
-                        activeDialogMode = if (isPasscodeEnabled) {
-                            PasscodeDialogMode.VERIFY_TO_DISABLE
-                        } else {
-                            PasscodeDialogMode.SETUP_NEW
-                        }
-                    }
-                )
-
-                SettingsExpandableVisibility(visible = isPasscodeEnabled) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SettingsDivider()
-                        SettingsRow(
-                            title = "Change Passcode",
-                            imageVector = appIcon(AppIconRole.KEY),
-                            trailing = { SettingsNavigationChevron() },
-                            onClick = { activeDialogMode = PasscodeDialogMode.CHANGE_OLD }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Media Privacy Blur Section
-        Column {
-            SettingsSectionHeader(text = "Media Privacy")
-            GroupedCard {
-                SettingsRow(
-                    title = "Beta Test Privacy",
-                    trailing = {
-                        AppSwitch(
-                            checked = betaTestPrivacy,
-                            onCheckedChange = onBetaTestPrivacyChange,
-                            modifier = Modifier.testTag("beta_test_privacy_switch")
-                        )
-                    },
-                    onClick = { onBetaTestPrivacyChange(!betaTestPrivacy) }
                 )
             }
         }

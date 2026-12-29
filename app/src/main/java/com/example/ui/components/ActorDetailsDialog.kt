@@ -293,9 +293,9 @@ fun ActorDetailsDialog(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(accent.copy(alpha = 0.14f))
                                         .clickable(
                                             role = Role.Button,
                                             onClick = {
@@ -306,12 +306,20 @@ fun ActorDetailsDialog(
                                         )
                                         .testTag("adjust_actor_photo_button")
                                 ) {
-                                    Icon(
-                                        imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
-                                        contentDescription = "Adjust Photo Position & Zoom",
-                                        tint = accent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(accent.copy(alpha = 0.14f))
+                                    ) {
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
+                                            contentDescription = "Adjust Photo Position & Zoom",
+                                            tint = accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                                 SettingsBottomSheetCloseButton(
                                     onClick = closeSheet,
@@ -540,21 +548,29 @@ fun ActorDetailsDialog(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(settingsColors.buttonContainer)
                                         .clickable(
                                             role = Role.Button,
                                             onClick = { sheetMode = ActorDetailsSheetMode.DETAILS }
                                         )
                                         .testTag("delete_actor_back_button")
                                 ) {
-                                    Icon(
-                                        imageVector = appIcon(AppIconRole.BACK),
-                                        contentDescription = "Back",
-                                        tint = settingsColors.textPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(settingsColors.buttonContainer)
+                                    ) {
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.BACK),
+                                            contentDescription = "Back",
+                                            tint = settingsColors.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             },
                             trailingAction = {
@@ -629,9 +645,9 @@ fun ActorDetailsDialog(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(settingsColors.buttonContainer)
                                     .clickable(
                                         role = Role.Button,
                                         onClick = {
@@ -640,23 +656,29 @@ fun ActorDetailsDialog(
                                     )
                                     .testTag("adjust_photo_back_button")
                             ) {
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.BACK),
-                                    contentDescription = "Back",
-                                    tint = settingsColors.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(settingsColors.buttonContainer)
+                                ) {
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.BACK),
+                                        contentDescription = "Back",
+                                        tint = settingsColors.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         },
                         trailingAction = {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        if (isModified) accent.copy(alpha = 0.14f) else settingsColors.buttonContainer
-                                    )
                                     .clickable(
                                         role = Role.Button,
                                         onClick = {
@@ -672,16 +694,26 @@ fun ActorDetailsDialog(
                                     )
                                     .testTag("adjust_photo_reset_button")
                             ) {
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.RESET),
-                                    contentDescription = "Reset",
-                                    tint = if (isModified) accent else settingsColors.textSecondary,
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(18.dp)
-                                        .graphicsLayer {
-                                            rotationZ = resetRotation
-                                        }
-                                )
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isModified) accent.copy(alpha = 0.14f) else settingsColors.buttonContainer
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.RESET),
+                                        contentDescription = "Reset",
+                                        tint = if (isModified) accent else settingsColors.textSecondary,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .graphicsLayer {
+                                                rotationZ = resetRotation
+                                            }
+                                    )
+                                }
                             }
                         },
                         showCloseButton = false,

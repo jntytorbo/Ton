@@ -2,7 +2,9 @@ package com.example.ui.components
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.util.LruCache
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -17,12 +19,14 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
+import coil.size.Scale
 import com.example.ui.theme.VaultPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,10 +39,13 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * Harmonized, high-contrast dominant color palette derived from a scene cover image.
- * Drives both the Scene Details full-screen gradient backdrop and the top header bar.
+ * Harmonized, high-contrast dominant color palette derived from a scene cover image or studio logo.
+ * Drives the Scene Details full-screen gradient backdrop, top header bar, and adaptive accents.
  */
 @Immutable
 data class SceneDominantPalette(
@@ -53,7 +60,9 @@ data class SceneDominantPalette(
     val cardColor: Color = surfacePillColor,
     val chipColor: Color = surfacePillColor,
     val playButtonColor: Color = Color.Black.copy(alpha = 0.55f),
-    val onPlayButtonColor: Color = Color.White
+    val onPlayButtonColor: Color = Color.White,
+    val actionAccentColor: Color = onContainerColor,
+    val borderColor: Color = onContainerColor.copy(alpha = 0.14f)
 )
 
 /**
@@ -75,12 +84,13 @@ enum class DominantColorSource(val id: String, val label: String) {
 
 /**
  * Lightweight, zero-migration preference holder synced with `startup_prefs_v1`
- * for the Scene Details sub-options under Dominant Color Background.
+ * for the Scene Details sub-options.
  */
 object SceneDetailsCardStylePreferences {
     private const val PREFS_NAME = "startup_prefs_v1"
     private const val KEY_STAGE_CARDS_ENABLED = "scene_details_stage_cards_style"
     private const val KEY_DOMINANT_COLOR_SOURCE = "scene_details_dominant_color_source"
+    private const val KEY_DOMINANT_PLAY_BUTTON = "scene_details_dominant_play_button"
     private const val KEY_KEEP_STAGE_CARD_PLAYING = "scene_details_keep_stage_card_playing"
     private const val KEY_HIDE_PLAY_BUTTON = "scene_details_hide_play_button"
     private const val KEY_TRAILER_CAPTURE_ENABLED = "scene_details_trailer_capture_enabled"
@@ -91,6 +101,9 @@ object SceneDetailsCardStylePreferences {
 
     private val _dominantColorSource = kotlinx.coroutines.flow.MutableStateFlow(DominantColorSource.DEFAULT)
     val dominantColorSource: kotlinx.coroutines.flow.StateFlow<DominantColorSource> = _dominantColorSource
+
+    private val _dominantPlayButtonEnabled = kotlinx.coroutines.flow.MutableStateFlow(true)
+    val dominantPlayButtonEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _dominantPlayButtonEnabled
 
     private val _keepStageCardWhilePlaying = kotlinx.coroutines.flow.MutableStateFlow(false)
     val keepStageCardWhilePlaying: kotlinx.coroutines.flow.StateFlow<Boolean> = _keepStageCardWhilePlaying
@@ -117,6 +130,7 @@ object SceneDetailsCardStylePreferences {
                 _dominantColorSource.value = DominantColorSource.fromId(
                     prefs.getString(KEY_DOMINANT_COLOR_SOURCE, null)
                 )
+                _dominantPlayButtonEnabled.value = prefs.getBoolean(KEY_DOMINANT_PLAY_BUTTON, true)
                 _keepStageCardWhilePlaying.value = prefs.getBoolean(KEY_KEEP_STAGE_CARD_PLAYING, false)
                 _hidePlayButton.value = prefs.getBoolean(KEY_HIDE_PLAY_BUTTON, false)
                 _trailerCaptureEnabled.value = prefs.getBoolean(KEY_TRAILER_CAPTURE_ENABLED, false)
@@ -144,6 +158,17 @@ object SceneDetailsCardStylePreferences {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_DOMINANT_COLOR_SOURCE, source.id)
+                .apply()
+        }
+    }
+
+    fun setDominantPlayButtonEnabled(context: Context, enabled: Boolean) {
+        _dominantPlayButtonEnabled.value = enabled
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_DOMINANT_PLAY_BUTTON, enabled)
                 .apply()
         }
     }
@@ -254,14 +279,15 @@ object SceneStageCardTokens {
 
 /**
  * Lightweight, dependency-free dominant color extractor inspired by perceptual palette quantization.
- * - Decodes at most 48x48 pixels off the main thread from Coil's existing cache.
- * - Deduplicates concurrent extractions for the same URL.
- * - Caches raw extracted ARGB colors in an in-memory [LruCache] so re-opening scenes is instant.
- * - Adapts brightness/saturation cleanly for Dark, AMOLED, and Light themes to preserve legibility.
+ * - Supports both scene cover photos and transparent/SVG/monochrome studio logos.
+ * - Normalizes HTTP/HTTPS URLs and preserves aspect ratio during bitmap conversion.
+ * - Deduplicates concurrent extractions and caches raw ARGB results in an [LruCache].
+ * - Shapes contrast-safe palettes for Dark, true-black AMOLED, and Light themes.
  */
 object SceneDominantColorExtractor {
 
     private const val SAMPLE_SIZE_PX = 48
+    private const val LOGO_SAMPLE_SIZE_PX = 96
     private const val HUE_BINS = 24
     private const val SAT_BINS = 3
     private const val VAL_BINS = 3
@@ -276,15 +302,36 @@ object SceneDominantColorExtractor {
         val refCount = AtomicInteger(0)
     }
 
-    private val rawColorCache = LruCache<String, Int>(128)
+    private val rawColorCache = LruCache<String, Int>(192)
     private val failedUrlTimestamps = ConcurrentHashMap<String, Long>()
     private val inFlightTasks = ConcurrentHashMap<String, InFlightExtraction>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun getCachedColor(url: String): Color? {
-        val clean = url.trim()
+    internal fun normalizeImageUrl(url: String?): String {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true)) {
+            "https://" + trimmed.substring(7)
+        } else {
+            trimmed
+        }
+    }
+
+    private fun cacheKeyForUrl(normalizedUrl: String, isLogoMode: Boolean): String {
+        return if (isLogoMode) "logo:$normalizedUrl" else "cover:$normalizedUrl"
+    }
+
+    private fun cacheKeyForDrawable(@DrawableRes drawableRes: Int): String = "res:$drawableRes"
+
+    fun getCachedColor(url: String, isLogoMode: Boolean = false): Color? {
+        val clean = normalizeImageUrl(url)
         if (clean.isEmpty()) return null
-        return rawColorCache.get(clean)?.let { Color(it) }
+        return rawColorCache.get(cacheKeyForUrl(clean, isLogoMode))?.let { Color(it) }
+    }
+
+    fun getCachedDrawableColor(@DrawableRes drawableRes: Int?): Color? {
+        if (drawableRes == null || drawableRes == 0) return null
+        return rawColorCache.get(cacheKeyForDrawable(drawableRes))?.let { Color(it) }
     }
 
     fun clearMemoryCache() {
@@ -292,17 +339,17 @@ object SceneDominantColorExtractor {
         failedUrlTimestamps.clear()
     }
 
-    private fun isRecentlyFailed(url: String): Boolean {
-        val ts = failedUrlTimestamps[url] ?: return false
+    private fun isRecentlyFailed(cacheKey: String): Boolean {
+        val ts = failedUrlTimestamps[cacheKey] ?: return false
         return if (System.currentTimeMillis() - ts < FAILED_URL_TTL_MS) {
             true
         } else {
-            failedUrlTimestamps.remove(url, ts)
+            failedUrlTimestamps.remove(cacheKey, ts)
             false
         }
     }
 
-    private fun recordFailedUrl(url: String) {
+    private fun recordFailedUrl(cacheKey: String) {
         if (failedUrlTimestamps.size >= MAX_FAILED_CACHE_SIZE) {
             val now = System.currentTimeMillis()
             failedUrlTimestamps.entries.removeIf { now - it.value >= FAILED_URL_TTL_MS }
@@ -310,36 +357,105 @@ object SceneDominantColorExtractor {
                 failedUrlTimestamps.clear()
             }
         }
-        failedUrlTimestamps[url] = System.currentTimeMillis()
+        failedUrlTimestamps[cacheKey] = System.currentTimeMillis()
     }
 
     suspend fun extractColorFromUrl(
         context: Context,
         primaryUrl: String,
-        fallbackUrl: String? = null
+        fallbackUrl: String? = null,
+        isPrimaryLogo: Boolean = false,
+        @DrawableRes fallbackDrawableRes: Int? = null
     ): Color? {
-        val candidates = listOfNotNull(
-            primaryUrl.trim().takeIf { it.isNotEmpty() },
-            fallbackUrl?.trim()?.takeIf { it.isNotEmpty() && it != primaryUrl.trim() }
-        )
-        if (candidates.isEmpty()) return null
+        val appContext = context.applicationContext
+        val cleanPrimary = normalizeImageUrl(primaryUrl)
+        val cleanFallback = normalizeImageUrl(fallbackUrl)
 
-        for (url in candidates) {
-            rawColorCache.get(url)?.let { return Color(it) }
-            if (isRecentlyFailed(url)) continue
-            val result = extractSingleUrl(context.applicationContext, url)
-            if (result != null) {
-                return Color(result)
+        if (cleanPrimary.isNotEmpty()) {
+            val primaryKey = cacheKeyForUrl(cleanPrimary, isPrimaryLogo)
+            rawColorCache.get(primaryKey)?.let { return Color(it) }
+            if (!isRecentlyFailed(primaryKey)) {
+                val result = extractSingleUrl(appContext, cleanPrimary, isPrimaryLogo)
+                if (result != null) return Color(result)
             }
         }
+
+        if (isPrimaryLogo && fallbackDrawableRes != null && fallbackDrawableRes != 0) {
+            val resColor = extractFromDrawableRes(appContext, fallbackDrawableRes)
+            if (resColor != null) return Color(resColor)
+        }
+
+        if (cleanFallback.isNotEmpty() && cleanFallback != cleanPrimary) {
+            val fallbackKey = cacheKeyForUrl(cleanFallback, isLogoMode = false)
+            rawColorCache.get(fallbackKey)?.let { return Color(it) }
+            if (!isRecentlyFailed(fallbackKey)) {
+                val result = extractSingleUrl(appContext, cleanFallback, isLogoMode = false)
+                if (result != null) return Color(result)
+            }
+        }
+
+        if (!isPrimaryLogo && fallbackDrawableRes != null && fallbackDrawableRes != 0) {
+            val resColor = extractFromDrawableRes(appContext, fallbackDrawableRes)
+            if (resColor != null) return Color(resColor)
+        }
+
         return null
     }
 
-    private suspend fun extractSingleUrl(appContext: Context, url: String): Int? {
-        rawColorCache.get(url)?.let { return it }
-        if (isRecentlyFailed(url)) return null
+    private suspend fun extractFromDrawableRes(
+        appContext: Context,
+        @DrawableRes drawableRes: Int
+    ): Int? {
+        val key = cacheKeyForDrawable(drawableRes)
+        rawColorCache.get(key)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                val drawable = ContextCompat.getDrawable(appContext, drawableRes) ?: return@runCatching null
+                val (targetW, targetH) = computeSampleDimensions(
+                    intrinsicWidth = drawable.intrinsicWidth,
+                    intrinsicHeight = drawable.intrinsicHeight,
+                    maxSizePx = LOGO_SAMPLE_SIZE_PX
+                )
+                val bitmap = drawable.toBitmap(width = targetW, height = targetH, config = Bitmap.Config.ARGB_8888)
+                val extracted = extractDominantColorFromBitmap(bitmap, isLogoMode = true)
+                if (extracted != null) {
+                    rawColorCache.put(key, extracted)
+                }
+                extracted
+            }.getOrNull()
+        }
+    }
 
-        val task = inFlightTasks.compute(url) { _, existing ->
+    private fun computeSampleDimensions(
+        intrinsicWidth: Int,
+        intrinsicHeight: Int,
+        maxSizePx: Int
+    ): Pair<Int, Int> {
+        if (intrinsicWidth <= 0 || intrinsicHeight <= 0) {
+            return maxSizePx to maxSizePx
+        }
+        val longest = max(intrinsicWidth, intrinsicHeight)
+        if (longest <= maxSizePx) {
+            return intrinsicWidth.coerceAtLeast(1) to intrinsicHeight.coerceAtLeast(1)
+        }
+        val scale = maxSizePx.toFloat() / longest.toFloat()
+        val w = (intrinsicWidth * scale).roundToInt().coerceIn(1, maxSizePx)
+        val h = (intrinsicHeight * scale).roundToInt().coerceIn(1, maxSizePx)
+        return w to h
+    }
+
+    private suspend fun extractSingleUrl(
+        appContext: Context,
+        normalizedUrl: String,
+        isLogoMode: Boolean
+    ): Int? {
+        val cacheKey = cacheKeyForUrl(normalizedUrl, isLogoMode)
+        rawColorCache.get(cacheKey)?.let { return it }
+        if (isRecentlyFailed(cacheKey)) return null
+
+        val maxSamplePx = if (isLogoMode) LOGO_SAMPLE_SIZE_PX else SAMPLE_SIZE_PX
+
+        val task = inFlightTasks.compute(cacheKey) { _, existing ->
             if (existing != null && existing.deferred.isActive) {
                 existing.refCount.incrementAndGet()
                 existing
@@ -348,8 +464,9 @@ object SceneDominantColorExtractor {
                     scope.async(start = CoroutineStart.LAZY) {
                         try {
                             val request = ImageRequest.Builder(appContext)
-                                .data(url)
-                                .size(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
+                                .data(normalizedUrl)
+                                .size(maxSamplePx, maxSamplePx)
+                                .scale(Scale.FIT)
                                 .precision(Precision.INEXACT)
                                 .allowHardware(false)
                                 .allowRgb565(false)
@@ -361,32 +478,49 @@ object SceneDominantColorExtractor {
                             if (result is SuccessResult) {
                                 val drawable = result.drawable
                                 val bitmap = runCatching {
-                                    drawable.toBitmap(
-                                        width = drawable.intrinsicWidth.coerceIn(1, SAMPLE_SIZE_PX),
-                                        height = drawable.intrinsicHeight.coerceIn(1, SAMPLE_SIZE_PX),
-                                        config = Bitmap.Config.ARGB_8888
-                                    )
+                                    val existingBmp = (drawable as? BitmapDrawable)?.bitmap
+                                    if (
+                                        existingBmp != null &&
+                                        !existingBmp.isRecycled &&
+                                        existingBmp.config != Bitmap.Config.HARDWARE &&
+                                        max(existingBmp.width, existingBmp.height) <= maxSamplePx
+                                    ) {
+                                        existingBmp
+                                    } else {
+                                        val (w, h) = computeSampleDimensions(
+                                            intrinsicWidth = drawable.intrinsicWidth,
+                                            intrinsicHeight = drawable.intrinsicHeight,
+                                            maxSizePx = maxSamplePx
+                                        )
+                                        drawable.toBitmap(
+                                            width = w,
+                                            height = h,
+                                            config = Bitmap.Config.ARGB_8888
+                                        )
+                                    }
                                 }.getOrNull()
-                                val extracted = bitmap?.let { extractDominantColorFromBitmap(it) }
+                                val extracted = bitmap?.let {
+                                    extractDominantColorFromBitmap(it, isLogoMode = isLogoMode)
+                                }
                                 if (extracted != null) {
-                                    rawColorCache.put(url, extracted)
-                                    failedUrlTimestamps.remove(url)
+                                    rawColorCache.put(cacheKey, extracted)
+                                    failedUrlTimestamps.remove(cacheKey)
                                     extracted
                                 } else {
-                                    recordFailedUrl(url)
+                                    recordFailedUrl(cacheKey)
                                     null
                                 }
                             } else {
-                                recordFailedUrl(url)
+                                recordFailedUrl(cacheKey)
                                 null
                             }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Throwable) {
-                            recordFailedUrl(url)
+                            recordFailedUrl(cacheKey)
                             null
                         } finally {
-                            inFlightTasks.remove(url)
+                            inFlightTasks.remove(cacheKey)
                         }
                     }
                 )
@@ -404,7 +538,7 @@ object SceneDominantColorExtractor {
                 released = true
                 if (task.refCount.decrementAndGet() <= 0) {
                     task.deferred.cancel()
-                    inFlightTasks.remove(url, task)
+                    inFlightTasks.remove(cacheKey, task)
                 }
             }
             throw ce
@@ -416,11 +550,58 @@ object SceneDominantColorExtractor {
         }
     }
 
+    private fun detectLogoBakedBackgroundBox(
+        pixels: IntArray,
+        width: Int,
+        height: Int
+    ): Int? {
+        if (width < 4 || height < 4) return null
+        val borderColors = ArrayList<Int>(width * 2 + height * 2)
+        for (x in 0 until width) {
+            borderColors.add(pixels[x])
+            borderColors.add(pixels[(height - 1) * width + x])
+        }
+        for (y in 1 until height - 1) {
+            borderColors.add(pixels[y * width])
+            borderColors.add(pixels[y * width + (width - 1)])
+        }
+        val opaqueBorders = borderColors.filter { ((it ushr 24) and 0xFF) >= 200 }
+        // Only treat as a baked-in box when most of the frame border itself is opaque
+        if (opaqueBorders.size < borderColors.size * 0.70f) return null
+
+        val seed = opaqueBorders.firstOrNull() ?: return null
+        val sr = (seed ushr 16) and 0xFF
+        val sg = (seed ushr 8) and 0xFF
+        val sb = seed and 0xFF
+        val hsv = FloatArray(3)
+        android.graphics.Color.RGBToHSV(sr, sg, sb, hsv)
+        // Only suppress neutral/dark/white baked-in boxes (avoid suppressing a brand-colored full icon)
+        if (hsv[1] >= 0.18f && hsv[2] in 0.18f..0.88f) return null
+
+        var matchCount = 0
+        for (px in opaqueBorders) {
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            if (abs(r - sr) <= 22 && abs(g - sg) <= 22 && abs(b - sb) <= 22) {
+                matchCount++
+            }
+        }
+        return if (matchCount >= opaqueBorders.size * 0.75f) seed else null
+    }
+
     /**
-     * Quantizes visible pixels into HSV buckets, favoring chromatic, well-exposed colors near
-     * the interior of the frame over black letterboxing, blown highlights, or muddy grays.
+     * Quantizes visible pixels into HSV buckets.
+     * - For scene covers (`isLogoMode = false`): favors chromatic, well-exposed colors near
+     *   the interior of the frame over black letterboxing, blown highlights, or grays.
+     * - For studio logos (`isLogoMode = true`): keeps thin anti-aliased strokes (`alpha >= 64`),
+     *   removes center-crop bias, suppresses baked-in black/white bounding boxes when colorful
+     *   logo ink exists, and cleanly supports monochrome white/black/gray logos.
      */
-    internal fun extractDominantColorFromBitmap(bitmap: Bitmap): Int? {
+    internal fun extractDominantColorFromBitmap(
+        bitmap: Bitmap,
+        isLogoMode: Boolean = false
+    ): Int? {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= 0 || height <= 0) return null
@@ -439,6 +620,12 @@ object SceneDominantColorExtractor {
         var fallbackBlue = 0.0
         var fallbackWeight = 0.0
 
+        val minAlpha = if (isLogoMode) 64 else 180
+        val bakedBoxColor = if (isLogoMode) detectLogoBakedBackgroundBox(pixels, width, height) else null
+        val boxR = bakedBoxColor?.let { (it ushr 16) and 0xFF } ?: -1
+        val boxG = bakedBoxColor?.let { (it ushr 8) and 0xFF } ?: -1
+        val boxB = bakedBoxColor?.let { it and 0xFF } ?: -1
+
         val centerX = (width - 1) * 0.5f
         val centerY = (height - 1) * 0.45f
         val maxDistX = centerX.coerceAtLeast(1f)
@@ -449,43 +636,67 @@ object SceneDominantColorExtractor {
             for (x in 0 until width) {
                 val pixel = pixels[y * width + x]
                 val alpha = (pixel ushr 24) and 0xFF
-                if (alpha < 180) continue
+                if (alpha < minAlpha) continue
 
+                val alphaWeight = alpha / 255f
                 val r = (pixel ushr 16) and 0xFF
                 val g = (pixel ushr 8) and 0xFF
                 val b = pixel and 0xFF
+
+                val isBakedBoxPixel = bakedBoxColor != null &&
+                    abs(r - boxR) <= 22 &&
+                    abs(g - boxG) <= 22 &&
+                    abs(b - boxB) <= 22
 
                 android.graphics.Color.RGBToHSV(r, g, b, hsv)
                 val hue = hsv[0]
                 val sat = hsv[1]
                 val value = hsv[2]
 
-                // Always track a gentle fallback average in case the cover is monochrome/B&W.
-                if (value in 0.08f..0.94f) {
-                    val fw = 0.5 + value * 0.5
-                    fallbackRed += r * fw
-                    fallbackGreen += g * fw
-                    fallbackBlue += b * fw
-                    fallbackWeight += fw
+                // Track fallback average across all visible pixels (including pure white/black logos).
+                val fbMultiplier = when {
+                    isBakedBoxPixel -> 0.05
+                    isLogoMode -> alphaWeight.toDouble()
+                    value in 0.08f..0.94f -> (0.5 + value * 0.5) * alphaWeight
+                    else -> 0.25 * alphaWeight
                 }
+                fallbackRed += r * fbMultiplier
+                fallbackGreen += g * fbMultiplier
+                fallbackBlue += b * fbMultiplier
+                fallbackWeight += fbMultiplier
 
-                // Skip extreme blacks, pure whites, and colorless grays when scoring dominant hue.
-                if (value < 0.09f || (value > 0.96f && sat < 0.14f) || sat < 0.10f) continue
+                if (isBakedBoxPixel) continue
 
-                val dx = abs(x - centerX) / maxDistX
-                val centerBias = (1.18f - 0.35f * (dx * dx + dy * dy).coerceIn(0f, 1.5f)).coerceAtLeast(0.65f)
+                // Skip extreme blacks, pure whites, and colorless grays when scoring chromatic hue.
+                val minChromaticSat = if (isLogoMode) 0.12f else 0.10f
+                if (value < 0.09f || (value > 0.96f && sat < 0.14f) || sat < minChromaticSat) continue
+
+                val centerBias = if (isLogoMode) {
+                    1.0f
+                } else {
+                    val dx = abs(x - centerX) / maxDistX
+                    (1.18f - 0.35f * (dx * dx + dy * dy).coerceIn(0f, 1.5f)).coerceAtLeast(0.65f)
+                }
 
                 val satBoost = when {
                     sat < 0.22f -> 0.45f
                     sat < 0.78f -> 0.95f + (sat - 0.22f) * 0.95f
                     else -> 1.45f
                 }
-                val valBoost = when {
-                    value < 0.22f -> 0.55f
-                    value <= 0.85f -> 1.0f + (1f - abs(value - 0.52f) / 0.34f).coerceIn(0f, 1f) * 0.4f
-                    else -> 0.72f
+                val valBoost = if (isLogoMode) {
+                    when {
+                        value < 0.18f -> 0.65f
+                        value <= 0.92f -> 1.15f
+                        else -> 0.95f
+                    }
+                } else {
+                    when {
+                        value < 0.22f -> 0.55f
+                        value <= 0.85f -> 1.0f + (1f - abs(value - 0.52f) / 0.34f).coerceIn(0f, 1f) * 0.4f
+                        else -> 0.72f
+                    }
                 }
-                val weight = centerBias * satBoost * valBoost
+                val weight = alphaWeight * centerBias * satBoost * valBoost
 
                 val hBin = ((hue / 360f) * HUE_BINS).toInt().coerceIn(0, HUE_BINS - 1)
                 val sBin = (sat * SAT_BINS).toInt().coerceIn(0, SAT_BINS - 1)
@@ -524,19 +735,103 @@ object SceneDominantColorExtractor {
         }
     }
 
+    private fun hsvWithMaxLuminance(
+        hue: Float,
+        sat: Float,
+        targetVal: Float,
+        maxRelativeLuminance: Float
+    ): Color {
+        var v = targetVal.coerceIn(0.04f, 1f)
+        var candidate = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, v)))
+        // Iteratively cap HSV value if perceptual hue brightness (e.g. Yellow/Cyan/Green) exceeds max luminance.
+        repeat(5) {
+            val lum = candidate.luminance()
+            if (lum <= maxRelativeLuminance || v <= 0.05f) return candidate
+            val ratio = (maxRelativeLuminance / lum.coerceAtLeast(0.001f)).coerceIn(0.55f, 0.94f)
+            v = (v * kotlin.math.sqrt(ratio)).coerceAtLeast(0.05f)
+            candidate = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, v)))
+        }
+        return candidate
+    }
+
+    private fun wcagContrastRatio(a: Color, b: Color): Float {
+        val la = a.luminance()
+        val lb = b.luminance()
+        val lighter = max(la, lb)
+        val darker = min(la, lb)
+        return (lighter + 0.05f) / (darker + 0.05f)
+    }
+
     /**
      * Shapes a raw dominant color into a balanced, contrast-safe atmospheric backdrop
-     * + top header palette matching either Dark/AMOLED or Light theme.
+     * + top header palette matching Dark, true-black AMOLED, or Light themes.
+     * Monochrome/achromatic inputs stay crisp neutral graphite/pearl instead of turning fake red.
      */
     fun buildPalette(
         rawColor: Color,
         themePalette: VaultPalette
     ): SceneDominantPalette {
         val isLight = themePalette.bg.luminance() > 0.5f
+        val isAmoled = !isLight && themePalette.bg.luminance() < 0.002f
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(rawColor.toArgb(), hsv)
         val hue = hsv[0]
         val rawSat = hsv[1]
+        val isMonochrome = rawSat < 0.08f
+
+        if (isMonochrome) {
+            val rawLum = rawColor.luminance().coerceIn(0f, 1f)
+            return if (isLight) {
+                val tintStrength = if (rawLum > 0.7f) 0.35f else 0.65f
+                val topTone = lerp(themePalette.bg, Color(0xFFE6E9EF), tintStrength)
+                val midTone = lerp(themePalette.bg, Color(0xFFF0F2F6), 0.45f)
+                val headerTone = lerp(themePalette.surface, Color(0xFFE9ECF2), tintStrength)
+                val cardTone = lerp(Color.White, Color(0xFFF3F5F8), 0.65f)
+                val chipTone = lerp(themePalette.surface, Color(0xFFE5E8EE), 0.72f)
+                val playBtn = Color(0xFF2B2E36)
+                SceneDominantPalette(
+                    headerColor = headerTone,
+                    topBackdropColor = topTone,
+                    midBackdropColor = midTone,
+                    bottomBackdropColor = themePalette.bg,
+                    surfacePillColor = Color.Black.copy(alpha = 0.055f),
+                    onContainerColor = themePalette.textPrimary,
+                    onContainerSecondaryColor = themePalette.textSecondary,
+                    isExtracted = true,
+                    cardColor = cardTone,
+                    chipColor = chipTone,
+                    playButtonColor = playBtn,
+                    onPlayButtonColor = Color.White,
+                    actionAccentColor = Color(0xFF1F232B),
+                    borderColor = Color.Black.copy(alpha = 0.10f)
+                )
+            } else {
+                val headerTone = if (isAmoled) Color(0xFF141519) else Color(0xFF1E2026)
+                val topTone = if (isAmoled) Color(0xFF181A1F) else Color(0xFF252830)
+                val midTone = if (isAmoled) Color(0xFF0B0C0F) else Color(0xFF16181D)
+                val bottomTone = if (isAmoled) themePalette.bg else lerp(Color(0xFF101216), themePalette.bg, 0.45f)
+                val cardTone = if (isAmoled) Color(0xFF131418) else Color(0xFF1C1E24)
+                val chipTone = if (isAmoled) Color(0xFF22242B) else Color(0xFF2B2E37)
+                val playBtn = if (rawLum > 0.65f) Color(0xFFE6E8EE) else Color(0xFF3A3E4A)
+                val onPlayBtn = if (playBtn.luminance() > 0.42f) Color(0xFF141418) else Color.White
+                SceneDominantPalette(
+                    headerColor = headerTone,
+                    topBackdropColor = topTone,
+                    midBackdropColor = midTone,
+                    bottomBackdropColor = bottomTone,
+                    surfacePillColor = Color.White.copy(alpha = 0.09f),
+                    onContainerColor = Color(0xFFF6F7FA),
+                    onContainerSecondaryColor = Color.White.copy(alpha = 0.78f),
+                    isExtracted = true,
+                    cardColor = cardTone,
+                    chipColor = chipTone,
+                    playButtonColor = playBtn,
+                    onPlayButtonColor = onPlayBtn,
+                    actionAccentColor = Color(0xFFF6F7FA),
+                    borderColor = Color.White.copy(alpha = 0.16f)
+                )
+            }
+        }
 
         val playSat = rawSat.coerceIn(0.32f, 0.85f)
         val playVal = if (isLight) 0.56f else 0.62f
@@ -544,55 +839,123 @@ object SceneDominantColorExtractor {
         val onPlayBtn = if (playBtn.luminance() > 0.42f) Color(0xFF141418) else Color.White
 
         return if (isLight) {
-            val softSat = rawSat.coerceIn(0.10f, 0.36f)
+            val softSat = rawSat.coerceIn(0.12f, 0.38f)
             val headerTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.92f, 0.90f)))
             val topTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat, 0.87f)))
             val midTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.65f, 0.94f)))
             val cardTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.45f, 0.99f)))
             val chipTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.72f, 0.93f)))
+            val topBackdrop = lerp(themePalette.bg, topTint, 0.78f)
+            val primaryText = themePalette.textPrimary
+            val secondaryText = if (wcagContrastRatio(themePalette.textSecondary, topBackdrop) >= 4.5f) {
+                themePalette.textSecondary
+            } else {
+                themePalette.textPrimary.copy(alpha = 0.78f)
+            }
+            val lightActionCandidate = hsvWithMaxLuminance(
+                hue = hue,
+                sat = rawSat.coerceIn(0.50f, 0.88f),
+                targetVal = 0.48f,
+                maxRelativeLuminance = 0.14f
+            )
+            val actionAccent = if (wcagContrastRatio(lightActionCandidate, topBackdrop) >= 4.5f) {
+                lightActionCandidate
+            } else {
+                primaryText
+            }
             SceneDominantPalette(
                 headerColor = lerp(themePalette.surface, headerTint, 0.72f),
-                topBackdropColor = lerp(themePalette.bg, topTint, 0.78f),
+                topBackdropColor = topBackdrop,
                 midBackdropColor = lerp(themePalette.bg, midTint, 0.48f),
                 bottomBackdropColor = themePalette.bg,
                 surfacePillColor = Color.Black.copy(alpha = 0.055f),
-                onContainerColor = themePalette.textPrimary,
-                onContainerSecondaryColor = themePalette.textSecondary,
+                onContainerColor = primaryText,
+                onContainerSecondaryColor = secondaryText,
                 isExtracted = true,
                 cardColor = lerp(Color.White, cardTint, 0.62f),
                 chipColor = lerp(themePalette.surface, chipTint, 0.72f),
                 playButtonColor = playBtn,
-                onPlayButtonColor = onPlayBtn
+                onPlayButtonColor = onPlayBtn,
+                actionAccentColor = actionAccent,
+                borderColor = primaryText.copy(alpha = 0.12f)
             )
         } else {
-            // Preserve the cover's mood while clamping value & saturation so white text stays crisp.
+            // Preserve the cover's mood while bounding luminance so white text stays crisp even on yellow/cyan hues.
             val richSat = rawSat.coerceIn(0.24f, 0.68f)
-            val headerTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.92f, 0.30f)))
-            val topTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat, 0.35f)))
-            val midTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.85f, 0.20f)))
-            val bottomTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.65f, 0.11f)))
-            val cardTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.62f, 0.19f)))
-            val chipTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.56f, 0.27f)))
+            val headerTone = hsvWithMaxLuminance(
+                hue = hue,
+                sat = richSat * 0.92f,
+                targetVal = if (isAmoled) 0.24f else 0.30f,
+                maxRelativeLuminance = 0.055f
+            )
+            val topTone = hsvWithMaxLuminance(
+                hue = hue,
+                sat = richSat,
+                targetVal = if (isAmoled) 0.29f else 0.35f,
+                maxRelativeLuminance = 0.072f
+            )
+            val midTone = hsvWithMaxLuminance(
+                hue = hue,
+                sat = richSat * 0.85f,
+                targetVal = if (isAmoled) 0.15f else 0.20f,
+                maxRelativeLuminance = 0.032f
+            )
+            val bottomTone = if (isAmoled) {
+                themePalette.bg
+            } else {
+                val rawBottom = hsvWithMaxLuminance(
+                    hue = hue,
+                    sat = richSat * 0.65f,
+                    targetVal = 0.11f,
+                    maxRelativeLuminance = 0.015f
+                )
+                lerp(rawBottom, themePalette.bg, 0.35f)
+            }
+            val cardTone = hsvWithMaxLuminance(
+                hue = hue,
+                sat = richSat * 0.62f,
+                targetVal = if (isAmoled) 0.15f else 0.19f,
+                maxRelativeLuminance = 0.036f
+            )
+            val chipTone = hsvWithMaxLuminance(
+                hue = hue,
+                sat = richSat * 0.56f,
+                targetVal = if (isAmoled) 0.22f else 0.27f,
+                maxRelativeLuminance = 0.055f
+            )
+            val darkActionAccent = Color(
+                android.graphics.Color.HSVToColor(
+                    floatArrayOf(hue, rawSat.coerceIn(0.30f, 0.62f), 0.96f)
+                )
+            )
+            val primaryOnContainer = Color(0xFFF6F7FA)
+            val secondaryOnContainer = if (wcagContrastRatio(Color.White.copy(alpha = 0.78f), topTone) >= 4.5f) {
+                Color.White.copy(alpha = 0.78f)
+            } else {
+                Color.White.copy(alpha = 0.86f)
+            }
             SceneDominantPalette(
                 headerColor = headerTone,
                 topBackdropColor = topTone,
                 midBackdropColor = midTone,
-                bottomBackdropColor = lerp(bottomTone, themePalette.bg, 0.35f),
+                bottomBackdropColor = bottomTone,
                 surfacePillColor = Color.White.copy(alpha = 0.085f),
-                onContainerColor = Color(0xFFF6F7FA),
-                onContainerSecondaryColor = Color.White.copy(alpha = 0.72f),
+                onContainerColor = primaryOnContainer,
+                onContainerSecondaryColor = secondaryOnContainer,
                 isExtracted = true,
                 cardColor = cardTone,
                 chipColor = chipTone,
                 playButtonColor = playBtn,
-                onPlayButtonColor = onPlayBtn
+                onPlayButtonColor = onPlayBtn,
+                actionAccentColor = if (wcagContrastRatio(darkActionAccent, midTone) >= 4.5f) darkActionAccent else primaryOnContainer,
+                borderColor = Color.White.copy(alpha = 0.14f)
             )
         }
     }
 }
 
 /**
- * Remembers and smoothly animates the dominant color backdrop palette for a scene cover URL.
+ * Remembers and smoothly animates the dominant color backdrop palette for a scene cover or studio logo.
  * When [enabled] is false or before extraction completes, seamlessly uses [themePalette] defaults.
  */
 @Composable
@@ -601,30 +964,33 @@ fun rememberSceneDominantPalette(
     fallbackCoverUrl: String? = null,
     enabled: Boolean,
     themePalette: VaultPalette,
-    fallbackPalette: SceneDominantPalette? = null
+    fallbackPalette: SceneDominantPalette? = null,
+    isPrimaryLogo: Boolean = false,
+    @DrawableRes fallbackDrawableRes: Int? = null
 ): SceneDominantPalette {
     val context = LocalContext.current
-    val cleanPrimary = coverUrl?.trim().orEmpty()
-    val cleanFallback = fallbackCoverUrl?.trim().orEmpty()
+    val cleanPrimary = SceneDominantColorExtractor.normalizeImageUrl(coverUrl)
+    val cleanFallback = SceneDominantColorExtractor.normalizeImageUrl(fallbackCoverUrl)
+    val cleanRes = fallbackDrawableRes?.takeIf { it != 0 }
 
-    var rawColor by remember(cleanPrimary, cleanFallback, enabled) {
-        mutableStateOf(
-            if (enabled) {
-                SceneDominantColorExtractor.getCachedColor(cleanPrimary)
-                    ?: SceneDominantColorExtractor.getCachedColor(cleanFallback)
-            } else {
-                null
-            }
-        )
+    fun peekCached(): Color? {
+        if (!enabled) return null
+        return SceneDominantColorExtractor.getCachedColor(cleanPrimary, isLogoMode = isPrimaryLogo)
+            ?: (if (isPrimaryLogo) SceneDominantColorExtractor.getCachedDrawableColor(cleanRes) else null)
+            ?: SceneDominantColorExtractor.getCachedColor(cleanFallback, isLogoMode = false)
+            ?: SceneDominantColorExtractor.getCachedDrawableColor(cleanRes)
     }
 
-    LaunchedEffect(cleanPrimary, cleanFallback, enabled) {
+    var rawColor by remember(cleanPrimary, cleanFallback, enabled, isPrimaryLogo, cleanRes) {
+        mutableStateOf(peekCached())
+    }
+
+    LaunchedEffect(cleanPrimary, cleanFallback, enabled, isPrimaryLogo, cleanRes) {
         if (!enabled) {
             rawColor = null
             return@LaunchedEffect
         }
-        val cached = SceneDominantColorExtractor.getCachedColor(cleanPrimary)
-            ?: SceneDominantColorExtractor.getCachedColor(cleanFallback)
+        val cached = peekCached()
         if (cached != null) {
             rawColor = cached
             return@LaunchedEffect
@@ -632,11 +998,11 @@ fun rememberSceneDominantPalette(
         val extracted = SceneDominantColorExtractor.extractColorFromUrl(
             context = context,
             primaryUrl = cleanPrimary,
-            fallbackUrl = cleanFallback
+            fallbackUrl = cleanFallback,
+            isPrimaryLogo = isPrimaryLogo,
+            fallbackDrawableRes = cleanRes
         )
-        if (extracted != null) {
-            rawColor = extracted
-        }
+        rawColor = extracted
     }
 
     val target = remember(enabled, rawColor, themePalette, fallbackPalette) {
@@ -656,7 +1022,9 @@ fun rememberSceneDominantPalette(
                 cardColor = themePalette.cardBg,
                 chipColor = themePalette.surface,
                 playButtonColor = Color.Black.copy(alpha = 0.55f),
-                onPlayButtonColor = Color.White
+                onPlayButtonColor = Color.White,
+                actionAccentColor = themePalette.textPrimary,
+                borderColor = themePalette.border
             )
         }
     }
@@ -679,6 +1047,8 @@ fun rememberSceneDominantPalette(
     val chipColor by animateColorAsState(target.chipColor, colorSpec, label = "dominant_chip_color")
     val playButtonColor by animateColorAsState(target.playButtonColor, colorSpec, label = "dominant_play_button_color")
     val onPlayButtonColor by animateColorAsState(target.onPlayButtonColor, colorSpec, label = "dominant_on_play_button_color")
+    val actionAccentColor by animateColorAsState(target.actionAccentColor, colorSpec, label = "dominant_action_accent_color")
+    val borderColor by animateColorAsState(target.borderColor, colorSpec, label = "dominant_border_color")
 
     return SceneDominantPalette(
         headerColor = headerColor,
@@ -692,6 +1062,8 @@ fun rememberSceneDominantPalette(
         cardColor = cardColor,
         chipColor = chipColor,
         playButtonColor = playButtonColor,
-        onPlayButtonColor = onPlayButtonColor
+        onPlayButtonColor = onPlayButtonColor,
+        actionAccentColor = actionAccentColor,
+        borderColor = borderColor
     )
 }

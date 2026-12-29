@@ -370,6 +370,7 @@ fun SavedCreatorsScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .elasticOverscroll(creatorsListState)
                                             .testTag("saved_creators_list")
                                     ) {
                                         item(key = "saved_models_header") {
@@ -459,6 +460,7 @@ fun SavedCreatorsScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .elasticOverscroll(imagesGridState)
                                             .testTag("saved_images_grid")
                                     ) {
                                         item(
@@ -544,6 +546,7 @@ fun SavedCreatorsScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .elasticOverscroll(videosGridState)
                                             .testTag("saved_videos_grid")
                                     ) {
                                         item(

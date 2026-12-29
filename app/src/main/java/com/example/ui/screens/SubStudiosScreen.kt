@@ -110,6 +110,9 @@ fun SubStudiosScreen(
     var subStudios by remember(screenKey) { mutableStateOf(initialCached) }
     var isLoading by remember(screenKey) { mutableStateOf(initialCached.isEmpty()) }
     var errorMessage by remember(screenKey) { mutableStateOf<String?>(null) }
+    var pendingFollowSubStudio by remember(screenKey) {
+        mutableStateOf<Pair<StashStudioRef, String?>?>(null)
+    }
 
     suspend fun loadSubStudios(forceRefresh: Boolean) {
         if (subStudios.isEmpty()) {
@@ -379,6 +382,7 @@ fun SubStudiosScreen(
                         contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp),
                         modifier = Modifier
                             .fillMaxSize()
+                            .elasticOverscroll(listState)
                             .testTag("sub_studios_screen_list")
                     ) {
                         item(
@@ -622,12 +626,16 @@ fun SubStudiosScreen(
 
                                         IconButton(
                                             onClick = {
-                                                viewModel.toggleSaveStudio(
-                                                    studioId = sub.id,
-                                                    studioName = sub.name,
-                                                    studioLogo = effectiveLogoUrl,
-                                                    isJavStash = isJavStash
-                                                )
+                                                if (!isFollowed) {
+                                                    pendingFollowSubStudio = sub to effectiveLogoUrl
+                                                } else {
+                                                    viewModel.toggleSaveStudio(
+                                                        studioId = sub.id,
+                                                        studioName = sub.name,
+                                                        studioLogo = effectiveLogoUrl,
+                                                        isJavStash = isJavStash
+                                                    )
+                                                }
                                             },
                                             modifier = Modifier
                                                 .size(48.dp)
@@ -654,5 +662,33 @@ fun SubStudiosScreen(
                 }
             }
         }
+    }
+
+    pendingFollowSubStudio?.let { (sub, logoUrl) ->
+        com.example.ui.components.FollowTargetChoiceSheet(
+            name = sub.name,
+            kind = com.example.ui.components.FollowTargetKind.STUDIO,
+            isJavStash = isJavStash,
+            imageUrl = logoUrl,
+            onFollowAndAddCatalog = {
+                viewModel.toggleSaveStudio(
+                    studioId = sub.id,
+                    studioName = sub.name,
+                    studioLogo = logoUrl,
+                    isJavStash = isJavStash,
+                    addAsCatalog = true
+                )
+            },
+            onFollowOnly = {
+                viewModel.toggleSaveStudio(
+                    studioId = sub.id,
+                    studioName = sub.name,
+                    studioLogo = logoUrl,
+                    isJavStash = isJavStash,
+                    addAsCatalog = false
+                )
+            },
+            onDismissRequest = { pendingFollowSubStudio = null }
+        )
     }
 }

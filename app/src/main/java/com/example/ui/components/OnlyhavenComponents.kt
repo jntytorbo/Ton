@@ -180,10 +180,14 @@ fun OnlyhavenModelRow(
                             fontSize = 15.sp
                         )
                     } else {
+                        val biasX = ((creator.avatarPosX.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f) - 50f) / 50f
+                        val biasY = ((creator.avatarPosY.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 50f) - 50f) / 50f
+                        val safeZoom = creator.avatarZoom.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
                         AsyncImage(
                             model = avatarRequest,
                             contentDescription = displayTitle,
                             contentScale = ContentScale.Crop,
+                            alignment = androidx.compose.ui.BiasAlignment(biasX, biasY),
                             onSuccess = { state ->
                                 if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
                                     wasMemoryCacheHit = true
@@ -198,6 +202,7 @@ fun OnlyhavenModelRow(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer { alpha = avatarAlphaState.value }
+                                .applyActorZoomAndPan(safeZoom, biasX, biasY)
                         )
                     }
                 } else {

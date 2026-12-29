@@ -53,6 +53,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -693,9 +694,9 @@ fun DownloadsScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(settingsColors.danger.copy(alpha = if (settingsColors.isLight) 0.11f else 0.15f))
                             .clickable(role = Role.Button) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showClearCompletedDialog = true
@@ -703,25 +704,34 @@ fun DownloadsScreen(
                             .testTag("downloads_clear_completed_chip"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(settingsColors.danger.copy(alpha = if (settingsColors.isLight) 0.11f else 0.15f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = appIcon(AppIconRole.DELETE),
-                                contentDescription = "Clear Done",
-                                tint = settingsColors.danger,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Clear Done ($completedCount)",
-                                color = settingsColors.danger,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = appIcon(AppIconRole.DELETE),
+                                    contentDescription = "Clear Done",
+                                    tint = settingsColors.danger,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Clear Done ($completedCount)",
+                                    color = settingsColors.danger,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -747,6 +757,7 @@ fun DownloadsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .weight(1f)
+                        .elasticOverscroll(listState)
                         .testTag("downloads_list"),
                     contentPadding = PaddingValues(
                         start = SettingsTokens.PageGutter,

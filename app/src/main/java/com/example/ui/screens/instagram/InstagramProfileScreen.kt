@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ui.components.appElasticOverscroll
 import com.example.network.InstagramClient
 import com.example.network.InstagramPost
 import com.example.ui.MainViewModel
@@ -751,6 +752,11 @@ fun InstagramProfileScreen(
                                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                                     modifier = Modifier
                                                         .fillMaxSize()
+                                                        .appElasticOverscroll(
+                                                            scrollableState = pageGridState,
+                                                            allowStartStretch = false,
+                                                            allowEndStretch = true
+                                                        )
                                                         .nestedScroll(pageNestedScroll)
                                                         .testTag("instagram_profile_list")
                                                 ) {

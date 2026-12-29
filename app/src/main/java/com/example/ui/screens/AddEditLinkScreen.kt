@@ -794,10 +794,7 @@ fun AddEditLinkScreen(
                     trailingIcon = {
                         IconButton(
                             onClick = { showDatePicker = true },
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .size(36.dp)
-                                .clip(CircleShape)
+                            modifier = Modifier.padding(end = 4.dp)
                         ) {
                             Icon(
                                 imageVector = appIcon(AppIconRole.CALENDAR),
